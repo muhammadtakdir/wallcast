@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WallCast — Presenter</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="page-shell presenter-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">W</div>
+        <div>
+          <h1>WallCast — Presenter</h1>
+          <p>Bagikan layar PC, slide gambar, kamera HP, atau papan tulis ke Command Center</p>
+        </div>
+      </div>
+      <div class="badge">
+        <span class="dot warn" id="wsDot"></span>
+        <span id="wsStatusText">Siap</span>
+      </div>
+    </header>
+
+    <div id="httpsWarning" class="alert error hidden"></div>
+    <div id="mobileInfoBanner" class="alert info hidden"></div>
+    <div id="statusAlert" class="alert info hidden"></div>
+
+    <!-- Setup Form -->
+    <section id="setupCard" class="card">
+      <h2 class="card-title">Mulai Presentasi</h2>
+
+      <div class="field">
+        <label>Mode Presentasi</label>
+        <div id="modeTabs" class="mode-tabs">
+          <button class="mode-tab active" type="button" data-mode="screen">
+            <span>🖥️</span>
+            <span>Layar PC</span>
+          </button>
+          <button class="mode-tab" type="button" data-mode="slides">
+            <span>📄</span>
+            <span>Slide PDF / Gambar</span>
+          </button>
+          <button class="mode-tab" type="button" data-mode="camera">
+            <span>📷</span>
+            <span>Kamera</span>
+          </button>
+          <button class="mode-tab" type="button" data-mode="whiteboard">
+            <span>✏️</span>
+            <span>Papan Tulis</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="nameInput">Nama Anda / Perangkat</label>
+        <input id="nameInput" class="input" type="text" maxlength="48" placeholder="Contoh: Budi - Tim Operasi">
+      </div>
+
+      <div class="field">
+        <label for="pinInput">PIN Akses (lihat di layar penerima)</label>
+        <input id="pinInput" class="input pin-input" type="text" inputmode="numeric" maxlength="6" placeholder="0000" autocomplete="off">
+      </div>
+
+      <div id="slidesSetup" class="field hidden">
+        <label>Pilih File Slide (PDF) atau Foto / Gambar</label>
+        <div class="file-drop">
+          <div class="picker-row">
+            <button id="pickPdfBtn" class="btn" type="button">📄 Pilih File Slide (PDF)</button>
+            <button id="pickImagesBtn" class="btn" type="button">🖼️ Pilih Foto / Gambar</button>
+          </div>
+          <input id="pdfFileInput" type="file" accept="application/pdf,.pdf" class="hidden">
+          <input id="slideFilesInput" type="file" accept="image/*" multiple class="hidden">
+          <div id="slideFilesStatus" class="hint">
+            Mendukung file presentasi <strong>PDF</strong> (multi-halaman) dan gambar. Jika materi berupa PowerPoint (.pptx), ekspor/simpan dulu ke <strong>PDF</strong> di HP agar font &amp; tata letak 100% rapi.
+          </div>
+        </div>
+      </div>
+
+      <div id="cameraSetup" class="field hidden">
+        <label for="cameraFacingSelect">Pilih Kamera</label>
+        <select id="cameraFacingSelect" class="select">
+          <option value="environment" selected>Kamera Belakang (Dokumen / Ruangan)</option>
+          <option value="user">Kamera Depan</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="qualitySelect">Kualitas Tampilan</label>
+        <select id="qualitySelect" class="select">
+          <option value="presentation" selected>Presentasi Tajam (1080p · Teks Jelas)</option>
+          <option value="balanced">Standar / Hemat Wi-Fi (720p)</option>
+          <option value="video">Video / Animasi Halus (1080p 60fps)</option>
+        </select>
+      </div>
+
+      <label id="audioRow" class="checkbox-row" for="audioCheckbox">
+        <input id="audioCheckbox" type="checkbox" checked>
+        <div>
+          <div><strong>Bagikan Audio</strong> (suara video / presentasi / mikrofon)</div>
+          <div id="audioHint" class="hint">Saat browser membuka pilihan layar, pastikan opsi <em>"Share tab audio"</em> atau <em>"Share system audio"</em> juga dicentang.</div>
+        </div>
+      </label>
+
+      <button id="startShareBtn" class="btn btn-primary btn-lg" type="button">
+        🖥️ Mulai Share Screen
+      </button>
+    </section>
+
+    <!-- Active Sharing Card -->
+    <section id="activeCard" class="card hidden">
+      <div class="row-between">
+        <h2 id="activeTitle" class="card-title" style="margin: 0;">Sedang Berbagi Layar</h2>
+        <span class="badge"><span class="dot online"></span> LIVE</span>
+      </div>
+
+      <div id="previewBox" class="preview-box">
+        <video id="localPreview" muted autoplay playsinline></video>
+      </div>
+
+      <div id="canvasStageWrap" class="hidden" style="display: flex; flex-direction: column; gap: 12px;">
+        <div class="interactive-stage">
+          <canvas id="stageCanvas" width="1280" height="720"></canvas>
+        </div>
+
+        <div id="slideNavBar" class="tool-bar">
+          <button id="prevSlideBtn" class="btn btn-sm" type="button">◀ Sebelumnya</button>
+          <span id="slideCounter" class="slide-counter">1 / 1</span>
+          <select id="slideJumpSelect" class="select" style="width:auto;padding:6px 10px;font-size:0.84rem;" aria-label="Pilih slide"></select>
+          <button id="nextSlideBtn" class="btn btn-sm" type="button">Berikutnya ▶</button>
+          <button id="addMoreSlidesBtn" class="btn btn-sm" type="button">+ Tambah</button>
+          <button id="rotateSlideBtn" class="btn btn-sm" type="button">↻ Putar</button>
+          <button id="zoomSlideBtn" class="btn btn-sm" type="button">🔍 1x</button>
+          <input id="addMoreFilesInput" type="file" accept="application/pdf,.pdf,image/*" multiple class="hidden">
+        </div>
+
+        <div id="drawToolbar" class="tool-bar">
+          <button id="toolLaserBtn" class="btn btn-sm active" type="button">🔴 Laser</button>
+          <button id="toolPenBtn" class="btn btn-sm" type="button">✏️ Coret</button>
+          <button id="toolUndoBtn" class="btn btn-sm" type="button">↩️ Undo</button>
+          <button id="toolClearBtn" class="btn btn-sm" type="button">🧹 Hapus</button>
+          <button id="wbBgToggleBtn" class="btn btn-sm hidden" type="button">☀️ Terang</button>
+          <div class="swatches" aria-label="Warna coretan">
+            <button class="swatch active" type="button" data-color="#ef4444" style="background:#ef4444;" title="Merah"></button>
+            <button class="swatch" type="button" data-color="#facc15" style="background:#facc15;" title="Kuning"></button>
+            <button class="swatch" type="button" data-color="#38bdf8" style="background:#38bdf8;" title="Biru"></button>
+            <button class="swatch" type="button" data-color="#22c55e" style="background:#22c55e;" title="Hijau"></button>
+            <button class="swatch" type="button" data-color="#ffffff" style="background:#ffffff;" title="Putih"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="stats-strip">
+        <div class="stat-item">
+          <div class="k">Penerima</div>
+          <div id="viewerCountVal" class="v">0 layar</div>
+        </div>
+        <div class="stat-item">
+          <div class="k">Durasi</div>
+          <div id="durationVal" class="v">00:00:00</div>
+        </div>
+        <div class="stat-item">
+          <div class="k">Kualitas</div>
+          <div id="bitrateVal" class="v">-</div>
+        </div>
+      </div>
+
+      <div class="row">
+        <button id="switchSourceBtn" class="btn" type="button" style="flex: 1;">
+          🔄 Ganti Layar / Jendela
+        </button>
+        <button id="flipCameraBtn" class="btn hidden" type="button" style="flex: 1;">
+          🔄 Balik Kamera
+        </button>
+        <button id="stopShareBtn" class="btn btn-danger" type="button" style="flex: 1;">
+          ⏹️ Berhenti Share
+        </button>
+      </div>
+    </section>
+
+    <div class="footer-link">
+      Menyiapkan PC layar utama? <a href="/receiver">Buka Mode Layar Penerima</a>
+    </div>
+  </div>
+
+  <script src="/static/pdf.min.js"></script>
+  <script src="/static/presenter.js"></script>
+</body>
+</html>

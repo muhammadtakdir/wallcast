@@ -1,0 +1,42 @@
+name: Release WallCast
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Executable
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Prepare release asset
+        shell: pwsh
+        run: Copy-Item -Force "target\release\wallcast.exe" "wallcast.exe"
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag wallcast.exe `
+            --title "WallCast $tag" `
+            --notes "Portable Windows x64 executable (1 file, offline-ready, includes LAN WebRTC screen sharing + mobile PDF slide/camera/whiteboard)."

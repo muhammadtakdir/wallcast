@@ -1,0 +1,229 @@
+mod cert;
+mod network;
+mod signaling;
+mod state;
+mod web;
+
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::header;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum_server::tls_rustls::RustlsConfig;
+use clap::Parser;
+use state::AppState;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "wallcast",
+    version,
+    about = "WallCast - Aplikasi Share Screen LAN ringan untuk Command Center & presentasi lokal"
+)]
+struct Cli {
+    /// Port HTTPS untuk halaman presenter & WebRTC signaling
+    #[arg(long, default_value_t = 8443)]
+    port: u16,
+
+    /// Port HTTP lokal untuk membuka layar penerima tanpa peringatan SSL
+    #[arg(long, default_value_t = 8080)]
+    http_port: u16,
+
+    /// Tentukan PIN akses awal (default: 4 digit acak)
+    #[arg(long)]
+    pin: Option<String>,
+
+    /// Jangan otomatis membuka browser saat aplikasi dijalankan
+    #[arg(long, default_value_t = false)]
+    no_open: bool,
+}
+
+fn extract_host_without_port(host_header: Option<&str>, fallback: &str) -> String {
+    let Some(raw) = host_header.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback.to_string();
+    };
+    if raw.starts_with('[') {
+        if let Some(end) = raw.find(']') {
+            return raw[..=end].to_string();
+        }
+    }
+    raw.split(':').next().unwrap_or(fallback).to_string()
+}
+
+async fn http_loopback_or_redirect(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if addr.ip().is_loopback() {
+        return next.run(req).await;
+    }
+
+    let fallback_host = state
+        .interfaces
+        .first()
+        .map(|i| i.ip.as_str())
+        .unwrap_or("127.0.0.1");
+    let host_header = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok());
+    let host = extract_host_without_port(host_header, fallback_host);
+    let path_and_query = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+    let target = format!("https://{host}:{}{path_and_query}", state.https_port);
+    Redirect::temporary(&target).into_response()
+}
+
+fn print_startup_banner(
+    receiver_url: &str,
+    interfaces: &[network::NetworkInterface],
+    https_port: u16,
+    pin: &str,
+) {
+    println!("==============================================================");
+    println!("  WallCast - Share Screen LAN & Command Center");
+    println!("==============================================================");
+    println!("  Layar Penerima (PC ini) : {receiver_url}");
+    if interfaces.is_empty() {
+        println!("  Alamat Presenter (LAN)  : https://127.0.0.1:{https_port}");
+    } else {
+        for (idx, iface) in interfaces.iter().enumerate() {
+            let label = if idx == 0 {
+                "Alamat Presenter (Utama)"
+            } else {
+                "Alamat Presenter (Lain) "
+            };
+            println!(
+                "  {label}: https://{}:{https_port}  [{}]",
+                iface.ip, iface.name
+            );
+        }
+    }
+    println!("  PIN Akses               : {pin}");
+    println!("--------------------------------------------------------------");
+    println!("  Tips Windows Firewall:");
+    println!("  Jika muncul popup Windows Defender Firewall, klik 'Allow'");
+    println!("  (Private & Public) agar laptop peserta dapat terhubung.");
+    println!("  Tekan Ctrl+C untuk menghentikan server.");
+    println!("==============================================================");
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "wallcast=info".into()),
+        )
+        .init();
+
+    #[allow(deprecated)]
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("Failed to install rustls ring crypto provider");
+
+    let cli = Cli::parse();
+    let interfaces = network::discover_lan_interfaces();
+    let lan_ips: Vec<String> = interfaces.iter().map(|i| i.ip.clone()).collect();
+
+    let (cert_pem, key_pem) = match cert::load_or_generate_tls_pem(&lan_ips) {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("Gagal menyiapkan sertifikat TLS: {err}");
+            std::process::exit(1);
+        }
+    };
+
+    let tls_config = match RustlsConfig::from_pem(cert_pem, key_pem).await {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("Gagal memuat konfigurasi TLS: {err}");
+            std::process::exit(1);
+        }
+    };
+
+    let state = Arc::new(AppState::new(
+        cli.port,
+        cli.http_port,
+        interfaces.clone(),
+        cli.pin,
+    ));
+    let initial_pin = state.current_pin().await;
+
+    let https_router = web::build_router(state.clone());
+    let http_router = web::build_router(state.clone()).layer(middleware::from_fn_with_state(
+        state.clone(),
+        http_loopback_or_redirect,
+    ));
+
+    let handle = axum_server::Handle::new();
+    let shutdown_handle = handle.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            println!("\nMenghentikan WallCast...");
+            shutdown_handle.graceful_shutdown(Some(Duration::from_secs(2)));
+        }
+    });
+
+    // Bind HTTP listener for loopback zero-warning receiver + LAN redirect to HTTPS
+    let http_addr = SocketAddr::from(([0, 0, 0, 0], cli.http_port));
+    let mut receiver_url = format!("https://127.0.0.1:{}/receiver", cli.port);
+
+    match std::net::TcpListener::bind(http_addr) {
+        Ok(std_http_listener) => {
+            receiver_url = format!("http://127.0.0.1:{}/receiver", cli.http_port);
+            let http_handle = handle.clone();
+            tokio::spawn(async move {
+                if let Err(err) = axum_server::from_tcp(std_http_listener)
+                    .handle(http_handle)
+                    .serve(http_router.into_make_service_with_connect_info::<SocketAddr>())
+                    .await
+                {
+                    tracing::warn!("HTTP listener stopped: {err}");
+                }
+            });
+        }
+        Err(err) => {
+            tracing::warn!(
+                "Port HTTP {} tidak tersedia ({err}); gunakan HTTPS untuk layar penerima.",
+                cli.http_port
+            );
+        }
+    }
+
+    let https_addr = SocketAddr::from(([0, 0, 0, 0], cli.port));
+    let std_https_listener = match std::net::TcpListener::bind(https_addr) {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!("Gagal membuka port HTTPS {}: {err}", cli.port);
+            std::process::exit(1);
+        }
+    };
+
+    print_startup_banner(&receiver_url, &interfaces, cli.port, &initial_pin);
+
+    if !cli.no_open {
+        let open_url = receiver_url.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if let Err(err) = open::that(&open_url) {
+                tracing::warn!("Gagal membuka browser otomatis: {err}");
+            }
+        });
+    }
+
+    if let Err(err) = axum_server::from_tcp_rustls(std_https_listener, tls_config)
+        .handle(handle)
+        .serve(https_router.into_make_service_with_connect_info::<SocketAddr>())
+        .await
+    {
+        eprintln!("Server HTTPS berhenti dengan error: {err}");
+        std::process::exit(1);
+    }
+}

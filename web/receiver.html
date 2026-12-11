@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WallCast — Layar Penerima (Command Center)</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- Standby View -->
+  <div id="standbyView" class="page-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">W</div>
+        <div>
+          <h1>WallCast — Layar Penerima</h1>
+          <p>Command Center &amp; Ruang Presentasi Lokal (Tanpa Batas Waktu)</p>
+        </div>
+      </div>
+      <div class="badge" id="wsBadge">
+        <span class="dot warn" id="wsDot"></span>
+        <span id="wsStatusText">Menghubungkan...</span>
+      </div>
+    </header>
+
+    <div id="receiverBanner" class="alert info hidden"></div>
+
+    <main class="grid-2">
+      <section class="card">
+        <h2 class="card-title">Alamat Koneksi Presenter</h2>
+
+        <div class="url-box">
+          <div class="row-between">
+            <span class="hint">Buka alamat ini di laptop presenter (Chrome / Edge / Safari):</span>
+            <select id="ifaceSelect" class="select hidden" style="width: auto; padding: 6px 12px; font-size: 0.85rem;"></select>
+          </div>
+          <div id="presenterUrl" class="url-value">Memuat alamat LAN...</div>
+          <div class="row">
+            <button id="copyUrlBtn" class="btn" type="button">📋 Salin Alamat</button>
+          </div>
+        </div>
+
+        <div class="pin-panel">
+          <div>
+            <div class="pin-label">PIN Akses Presentasi</div>
+            <div id="pinDisplay" class="pin-digits">----</div>
+          </div>
+          <button id="rotatePinBtn" class="btn" type="button">🔄 Ganti PIN</button>
+        </div>
+
+        <div class="row">
+          <button id="readyFullscreenBtn" class="btn btn-primary btn-lg" type="button">
+            ⛶ Layar Penuh &amp; Aktifkan Audio
+          </button>
+        </div>
+      </section>
+
+      <aside class="card">
+        <h2 class="card-title">Scan QR &amp; Panduan Cepat</h2>
+        <div class="qr-frame">
+          <img id="qrImage" alt="QR Code Alamat Presenter" src="">
+        </div>
+        <ol class="steps">
+          <li>Pastikan laptop peserta terhubung ke Wi-Fi / LAN yang sama.</li>
+          <li>Scan QR di atas atau ketik alamat HTTPS pada browser laptop peserta.</li>
+          <li>Masukkan <strong>PIN</strong> di sebelah kiri, centang audio jika perlu, lalu klik <strong>Mulai Share Screen</strong>.</li>
+        </ol>
+        <div class="note-box">
+          <strong>Catatan Browser (1 kali saja):</strong> Jika muncul peringatan sertifikat lokal, klik
+          <em>Lanjutan / Advanced</em> lalu pilih <em>Lanjutkan ke alamat (tidak aman)</em>.
+        </div>
+      </aside>
+    </main>
+
+    <div class="footer-link">
+      Ingin membagikan layar dari PC ini? <a href="/">Buka Mode Presenter</a>
+    </div>
+  </div>
+
+  <!-- Active Presentation Stage -->
+  <div id="stageView" class="stage hidden">
+    <video id="remoteVideo" autoplay playsinline></video>
+
+    <button id="audioUnlockBtn" class="audio-unlock-btn hidden" type="button">
+      🔊 Klik untuk Aktifkan Suara
+    </button>
+
+    <div id="hudBar" class="hud">
+      <div class="hud-meta">
+        <span class="dot online"></span>
+        <strong id="hudPresenterName">Presenter</strong>
+        <span id="hudStats" class="hud-stats">Menunggu stream...</span>
+      </div>
+      <div class="hud-controls">
+        <button id="muteBtn" class="btn" type="button" title="Bisukan / Suarakan (M)">🔊 Suara</button>
+        <input id="volumeSlider" class="volume-slider" type="range" min="0" max="1" step="0.05" value="1" title="Volume">
+        <button id="aspectBtn" class="btn" type="button">↔️ Fit</button>
+        <button id="stageFullscreenBtn" class="btn" type="button" title="Layar Penuh (F)">⛶ Fullscreen</button>
+        <button id="kickBtn" class="btn btn-danger" type="button">⏹ Putuskan</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/receiver.js"></script>
+</body>
+</html>
