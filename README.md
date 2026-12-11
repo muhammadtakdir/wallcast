@@ -2,12 +2,12 @@
 
 Aplikasi share screen LAN ringan, gratis, tanpa batas waktu, dan dapat berjalan offline menggunakan Rust + WebRTC. Dirancang khusus untuk Command Center, ruang rapat, dan presentasi di mana layar besar terhubung ke PC utama, sementara peserta presentasi langsung dari browser laptop, ponsel, atau tablet tanpa perlu menginstal aplikasi apa pun.
 
-## Download (Windows 10/11 64-bit)
+## Download (Windows, Linux, dan macOS)
 
-Tidak perlu install Rust atau dependensi apa pun - cukup unduh 1 file portable di bawah ini dan jalankan di PC Command Center:
-
-- Download langsung: [`wallcast.exe` (~5,9 MB)](https://github.com/muhammadtakdir/wallcast/raw/main/dist/wallcast.exe)
-- Halaman Releases: [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest)
+- **Untuk peserta (presenter / penonton)**: Tidak perlu menginstal apa pun di Windows, Linux, macOS, Android, maupun iOS/iPadOS. Cukup buka browser dan masukkan alamat HTTPS + PIN 6 digit.
+- **Untuk PC utama / layar penerima (Command Center)**:
+  - **Windows 10/11 64-bit** (download langsung): [`wallcast.exe` (~5,9 MB)](https://github.com/muhammadtakdir/wallcast/raw/main/dist/wallcast.exe)
+  - **Linux 64-bit** (`wallcast-linux-x64`) dan **macOS** (`wallcast-macos-arm64` untuk Apple Silicon / `wallcast-macos-x64` untuk Intel): unduh dari [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest) atau build langsung dari source (lihat panduan di bawah).
 
 ## Keunggulan Utama
 
@@ -53,7 +53,71 @@ Peserta rapat di ponsel, tablet, maupun laptop dapat mengirim file presentasi at
 1. Scan QR Code atau buka alamat HTTPS WallCast di browser perangkat peserta.
 2. Pilih tab **Kirim File**, isi nama dan **PIN 6 digit**, lalu pilih satu atau beberapa file (`.pptx`, `.pdf`, `.docx`, `.xlsx`, `.mp4`, gambar, `.zip`, maksimal 100 MB per kiriman).
 3. Klik **Kirim File ke Layar Utama** dan pantau progres unggahan secara langsung.
-4. File otomatis tersimpan di folder `Downloads\WallCast_Files` pada PC Command Center (atau sesuai opsi `--upload-dir`) dan langsung muncul di panel **File Masuk dari Peserta** dengan tombol **Buka File** dan **Buka Folder** (1 kali klik).
+4. File otomatis tersimpan di folder `Downloads\WallCast_Files` (Windows) atau `~/Downloads/WallCast_Files` (Linux/macOS) pada PC Command Center (atau sesuai opsi `--upload-dir`) dan langsung muncul di panel **File Masuk dari Peserta** dengan tombol **Buka File** dan **Buka Folder** (1 kali klik).
+
+## Instalasi dan Penggunaan di Linux dan macOS
+
+WallCast dapat berjalan penuh sebagai server penerima (Command Center) di Linux dan macOS karena aplikasi ini 100% dikompilasi menjadi single binary tanpa ketergantungan UI sistem. Sedangkan pengguna Linux/macOS yang hanya menjadi **peserta (presenter / penonton)** cukup membuka alamat HTTPS WallCast di browser (Chrome, Chromium, Firefox, atau Safari) tanpa instalasi apa pun.
+
+### Linux (Ubuntu, Debian, Fedora, Arch, dll.)
+
+**Cara 1: Memakai binary siap pakai dari GitHub Releases**
+
+```bash
+chmod +x wallcast-linux-x64
+./wallcast-linux-x64
+```
+
+**Cara 2: Build dari source**
+
+1. Pasang kompiler C dan toolchain Rust (`rustup`):
+   - Ubuntu / Debian: `sudo apt update && sudo apt install -y build-essential git curl`
+   - Fedora: `sudo dnf install -y gcc git curl`
+   - Arch Linux: `sudo pacman -S --needed base-devel git curl`
+   - Pasang Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` (lalu muat ulang shell / `source ~/.cargo/env`).
+2. Clone repositori, build, dan jalankan:
+
+```bash
+git clone https://github.com/muhammadtakdir/wallcast.git
+cd wallcast
+cargo build --release --locked
+./target/release/wallcast
+```
+
+Catatan Linux:
+- Bila firewall aktif (`ufw` atau `firewalld`), izinkan port `8443/tcp` (dan `8080/tcp` bila diperlukan), misalnya `sudo ufw allow 8443/tcp`.
+- Sertifikat TLS lokal di-cache di `~/.cache/wallcast/certs` dengan izin ketat (`0700`/`0600`) dan file kiriman peserta disimpan di `~/Downloads/WallCast_Files`.
+- Pada sesi desktop Wayland, presenter yang ingin berbagi layar di Linux disarankan memakai Chrome/Chromium/Firefox modern agar `getDisplayMedia` lewat PipeWire/xdg-desktop-portal berjalan lancar.
+
+### macOS (Apple Silicon M1/M2/M3/M4 dan Intel)
+
+**Cara 1: Memakai binary siap pakai dari GitHub Releases**
+
+Unduh `wallcast-macos-arm64` (Mac Apple Silicon) atau `wallcast-macos-x64` (Mac Intel), lalu jalankan di Terminal:
+
+```bash
+chmod +x wallcast-macos-arm64
+xattr -d com.apple.quarantine ./wallcast-macos-arm64
+./wallcast-macos-arm64
+```
+
+Keterangan: perintah `xattr -d com.apple.quarantine` diperlukan satu kali karena binary rilis open-source ini belum ditandatangani dengan sertifikat berbayar Apple Developer (Gatekeeper).
+
+**Cara 2: Build dari source**
+
+```bash
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+git clone https://github.com/muhammadtakdir/wallcast.git
+cd wallcast
+cargo build --release --locked
+./target/release/wallcast
+```
+
+Catatan macOS:
+- Saat berbagi layar dari Mac sebagai presenter, izinkan browser pada **System Settings -> Privacy & Security -> Screen & System Audio Recording** (mungkin perlu membuka ulang browser setelah izin diberikan).
+- Bila macOS Firewall aktif, klik **Allow** saat muncul konfirmasi jaringan untuk `wallcast`.
+- Sertifikat TLS lokal di-cache di `~/Library/Caches/wallcast/certs` dan file kiriman peserta disimpan di `~/Downloads/WallCast_Files`.
 
 ## Mode Penonton LAN (Tonton dari Ponsel / Tablet / Laptop)
 
@@ -113,10 +177,10 @@ Contoh:
 
 ## Cara Build dari Source
 
-Pastikan Rust (`cargo` dan `rustc`) serta MSVC Build Tools sudah terpasang:
+Pastikan Rust (`cargo` dan `rustc` lewat `rustup`) serta toolchain C/C++ sistem (MSVC Build Tools di Windows, `build-essential`/`gcc` di Linux, atau Xcode Command Line Tools di macOS) sudah terpasang:
 
-```powershell
-cargo build --release
+```bash
+cargo build --release --locked
 ```
 
-Hasil executable berada di `target\release\wallcast.exe`.
+Hasil executable berada di `target\release\wallcast.exe` (Windows) atau `target/release/wallcast` (Linux/macOS).

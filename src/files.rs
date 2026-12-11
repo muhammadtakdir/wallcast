@@ -87,10 +87,11 @@ const SAFE_OPEN_ALLOWLIST: &[&str] = &[
 ];
 
 pub fn default_upload_dir() -> PathBuf {
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        PathBuf::from(profile)
-            .join("Downloads")
-            .join("WallCast_Files")
+    if let Some(home) = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|v| !v.is_empty())
+    {
+        PathBuf::from(home).join("Downloads").join("WallCast_Files")
     } else {
         PathBuf::from("WallCast_Files")
     }

@@ -5,12 +5,42 @@ use std::time::{Duration, SystemTime};
 
 const MAX_CERT_AGE: Duration = Duration::from_secs(180 * 24 * 60 * 60);
 
+#[cfg(windows)]
 fn cert_cache_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|local_app_data| {
         PathBuf::from(local_app_data)
             .join("wallcast")
             .join("certs")
     })
+}
+
+#[cfg(target_os = "macos")]
+fn cert_cache_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| {
+        PathBuf::from(home)
+            .join("Library")
+            .join("Caches")
+            .join("wallcast")
+            .join("certs")
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn cert_cache_dir() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("wallcast").join("certs"));
+    }
+    std::env::var_os("HOME").map(|home| {
+        PathBuf::from(home)
+            .join(".cache")
+            .join("wallcast")
+            .join("certs")
+    })
+}
+
+#[cfg(not(any(windows, unix)))]
+fn cert_cache_dir() -> Option<PathBuf> {
+    None
 }
 
 fn build_san_list(lan_ips: &[String]) -> Vec<String> {
@@ -98,8 +128,19 @@ pub fn load_or_generate_tls_pem(lan_ips: &[String]) -> Result<(Vec<u8>, Vec<u8>)
         if let Err(err) = fs::create_dir_all(dir) {
             tracing::warn!("Could not create cert cache dir {}: {err}", dir.display());
         } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            }
             let _ = fs::write(dir.join("cert.pem"), &cert_pem);
-            let _ = fs::write(dir.join("key.pem"), &key_pem);
+            let key_path = dir.join("key.pem");
+            let _ = fs::write(&key_path, &key_pem);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+            }
             let _ = fs::write(dir.join("sans.txt"), &sans_text);
         }
     }

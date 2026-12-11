@@ -26,6 +26,12 @@ const VIRTUAL_KEYWORDS: &[&str] = &[
     "radmin",
     "tap",
     "tun",
+    "utun",
+    "awdl",
+    "llw",
+    "virbr",
+    "veth",
+    "br-",
 ];
 
 fn score_interface(name: &str, ip: Ipv4Addr) -> i32 {
@@ -36,9 +42,22 @@ fn score_interface(name: &str, ip: Ipv4Addr) -> i32 {
         score -= 1000;
     }
 
-    if lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("wlan") {
+    if lower.contains("wi-fi")
+        || lower.contains("wifi")
+        || lower.contains("wlan")
+        || lower.starts_with("wlp")
+        || lower.starts_with("wlx")
+    {
         score += 120;
-    } else if lower.contains("ethernet") || lower.contains("lan") || lower.contains("eth") {
+    } else if lower.contains("ethernet")
+        || lower.contains("lan")
+        || lower.contains("eth")
+        || lower.starts_with("enp")
+        || lower.starts_with("eno")
+        || lower.starts_with("ens")
+        || lower == "en0"
+        || lower == "en1"
+    {
         score += 100;
     }
 
@@ -131,5 +150,32 @@ mod tests {
         assert_eq!(ranked[1].ip, "10.10.5.22");
         assert!(ranked[2].score < 0);
         assert!(ranked[3].score < 0);
+    }
+
+    #[test]
+    fn ranks_linux_and_macos_interfaces_above_virtual() {
+        let linux_raw = vec![
+            ("docker0".to_string(), "172.17.0.1".parse().unwrap()),
+            ("br-deadbeef".to_string(), "172.18.0.1".parse().unwrap()),
+            ("veth9f12".to_string(), "172.19.0.1".parse().unwrap()),
+            ("enp3s0".to_string(), "192.168.1.30".parse().unwrap()),
+            ("wlp2s0".to_string(), "192.168.1.40".parse().unwrap()),
+        ];
+        let linux_ranked = filter_and_rank_interfaces(linux_raw);
+        assert_eq!(linux_ranked[0].name, "wlp2s0");
+        assert_eq!(linux_ranked[1].name, "enp3s0");
+        assert!(linux_ranked[2].score < 0);
+        assert!(linux_ranked[3].score < 0);
+        assert!(linux_ranked[4].score < 0);
+
+        let mac_raw = vec![
+            ("utun3".to_string(), "10.8.0.1".parse().unwrap()),
+            ("awdl0".to_string(), "172.20.1.5".parse().unwrap()),
+            ("en0".to_string(), "192.168.1.55".parse().unwrap()),
+        ];
+        let mac_ranked = filter_and_rank_interfaces(mac_raw);
+        assert_eq!(mac_ranked[0].name, "en0");
+        assert!(mac_ranked[1].score < 0);
+        assert!(mac_ranked[2].score < 0);
     }
 }
