@@ -82,7 +82,14 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release-assets/* \
-            --title "WallCast $GITHUB_REF_NAME" \
-            --notes "Portable single-file binaries for Windows x64, Linux x64, macOS Apple Silicon (arm64), and macOS Intel (x64)."
+          ls -la release-assets
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "WallCast $GITHUB_REF_NAME" \
+              --notes "Portable single-file binaries for Windows x64, Linux x64, macOS Apple Silicon (arm64), and macOS Intel (x64)."
+          fi
