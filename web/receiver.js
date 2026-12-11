@@ -9,6 +9,7 @@
   const copyUrlBtn = document.getElementById("copyUrlBtn");
   const pinDisplay = document.getElementById("pinDisplay");
   const rotatePinBtn = document.getElementById("rotatePinBtn");
+  const lockRoomBtn = document.getElementById("lockRoomBtn");
   const readyFullscreenBtn = document.getElementById("readyFullscreenBtn");
   const qrImage = document.getElementById("qrImage");
 
@@ -22,6 +23,11 @@
   const aspectBtn = document.getElementById("aspectBtn");
   const stageFullscreenBtn = document.getElementById("stageFullscreenBtn");
   const kickBtn = document.getElementById("kickBtn");
+  const filesCountBadge = document.getElementById("filesCountBadge");
+  const openFolderBtn = document.getElementById("openFolderBtn");
+  const uploadDirText = document.getElementById("uploadDirText");
+  const receivedFilesList = document.getElementById("receivedFilesList");
+  const stageFileToast = document.getElementById("stageFileToast");
 
   let ws = null;
   let pingTimer = null;
@@ -36,6 +42,27 @@
   let statsTimer = null;
   let prevBytesReceived = 0;
   let prevStatsTimestamp = 0;
+  let isLocalClient = false;
+  let localToken = "";
+  let roomLocked = false;
+  let receivedFiles = [];
+  let toastTimer = null;
+
+  function localAdminHeaders(extra = {}) {
+    return localToken ? { ...extra, "X-WallCast-Token": localToken } : extra;
+  }
+
+  function updateLockButton() {
+    lockRoomBtn.classList.toggle("hidden", !isLocalClient);
+    rotatePinBtn.classList.toggle("hidden", !isLocalClient);
+    if (roomLocked) {
+      lockRoomBtn.textContent = "🔓 Sesi Terkunci";
+      lockRoomBtn.classList.add("btn-danger");
+    } else {
+      lockRoomBtn.textContent = "🔒 Kunci Sesi";
+      lockRoomBtn.classList.remove("btn-danger");
+    }
+  }
 
   function showBanner(msg, kind = "info") {
     receiverBanner.textContent = msg;
@@ -58,11 +85,184 @@
     qrImage.src = `/api/qr?url=${encodeURIComponent(url)}`;
   }
 
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 1024) return `${bytes || 0} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatTime(ms) {
+    if (!ms) return "";
+    try {
+      return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    } catch {
+      return "";
+    }
+  }
+
+  function showStageToast(file) {
+    if (stageView.classList.contains("hidden")) return;
+    stageFileToast.textContent = `File baru dari ${file.sender}: ${file.saved_name} (${formatBytes(file.size)})`;
+    stageFileToast.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      stageFileToast.classList.add("hidden");
+    }, 5000);
+  }
+
+  function renderFilesList() {
+    filesCountBadge.textContent = `${receivedFiles.length} file`;
+    receivedFilesList.innerHTML = "";
+
+    if (receivedFiles.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "hint";
+      empty.textContent =
+        'Belum ada file dikirim. Peserta dapat mengirim PPTX, PDF, Word, Excel, gambar, atau video lewat menu "Kirim File".';
+      receivedFilesList.appendChild(empty);
+      return;
+    }
+
+    receivedFiles.forEach((file) => {
+      const item = document.createElement("div");
+      item.className = "file-item";
+
+      const meta = document.createElement("div");
+      meta.className = "file-meta";
+
+      const title = document.createElement("div");
+      title.className = "file-name";
+      title.textContent = file.saved_name || file.name;
+
+      const sub = document.createElement("div");
+      sub.className = "file-sub";
+      const timeStr = formatTime(file.uploaded_at_ms);
+      sub.textContent = `Dari: ${file.sender || "Peserta"} · ${formatBytes(file.size)}${timeStr ? ` · ${timeStr}` : ""}`;
+
+      meta.appendChild(title);
+      meta.appendChild(sub);
+
+      const actions = document.createElement("div");
+      actions.className = "file-actions";
+
+      if (isLocalClient && file.can_open) {
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "btn btn-primary btn-sm";
+        openBtn.textContent = "Buka File";
+        openBtn.addEventListener("click", async () => {
+          openBtn.disabled = true;
+          try {
+            const res = await fetch(`/api/files/${encodeURIComponent(file.id)}/open`, {
+              method: "POST",
+              headers: localAdminHeaders(),
+            });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showBanner(err.error || "Gagal membuka file.", "error");
+            }
+          } catch {
+            showBanner("Tidak dapat menghubungi server untuk membuka file.", "error");
+          } finally {
+            openBtn.disabled = false;
+          }
+        });
+        actions.appendChild(openBtn);
+      }
+
+      if (isLocalClient && !file.can_open) {
+        const manualBadge = document.createElement("span");
+        manualBadge.className = "hint";
+        manualBadge.textContent = "Periksa manual di folder";
+        actions.appendChild(manualBadge);
+      }
+
+      if (isLocalClient) {
+        const dlLink = document.createElement("a");
+        dlLink.className = "btn btn-sm";
+        dlLink.style.textDecoration = "none";
+        dlLink.textContent = "Unduh";
+        dlLink.href = `/api/files/${encodeURIComponent(file.id)}/download`;
+        actions.appendChild(dlLink);
+      }
+
+      if (isLocalClient) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-danger btn-sm";
+        delBtn.textContent = "Hapus";
+        delBtn.addEventListener("click", async () => {
+          delBtn.disabled = true;
+          try {
+            const res = await fetch(`/api/files/${encodeURIComponent(file.id)}`, {
+              method: "DELETE",
+              headers: localAdminHeaders(),
+            });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showBanner(err.error || "Gagal menghapus file.", "error");
+            }
+          } catch {
+            showBanner("Tidak dapat menghubungi server untuk menghapus file.", "error");
+          } finally {
+            delBtn.disabled = false;
+          }
+        });
+        actions.appendChild(delBtn);
+      }
+
+      item.appendChild(meta);
+      item.appendChild(actions);
+      receivedFilesList.appendChild(item);
+    });
+  }
+
+  async function loadReceivedFiles() {
+    if (!isLocalClient) return;
+    try {
+      const res = await fetch("/api/files");
+      if (!res.ok) return;
+      const data = await res.json();
+      isLocalClient = Boolean(data.is_local);
+      openFolderBtn.classList.toggle("hidden", !isLocalClient);
+      if (data.upload_dir) {
+        uploadDirText.textContent = `Folder penyimpanan: ${data.upload_dir}`;
+      }
+      receivedFiles = Array.isArray(data.files) ? data.files : [];
+      renderFilesList();
+    } catch (err) {
+      console.warn("Failed to load received files:", err);
+    }
+  }
+
+  openFolderBtn.addEventListener("click", async () => {
+    openFolderBtn.disabled = true;
+    try {
+      const res = await fetch("/api/files/open-folder", {
+        method: "POST",
+        headers: localAdminHeaders(),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showBanner(err.error || "Gagal membuka folder.", "error");
+      }
+    } catch {
+      showBanner("Tidak dapat membuka folder penyimpanan.", "error");
+    } finally {
+      openFolderBtn.disabled = false;
+    }
+  });
+
   async function loadServerInfo() {
     try {
       const res = await fetch("/api/info");
       if (!res.ok) return;
       const data = await res.json();
+      isLocalClient = Boolean(data.is_local);
+      localToken = data.local_token || "";
+      roomLocked = Boolean(data.locked);
+      updateLockButton();
+      openFolderBtn.classList.toggle("hidden", !isLocalClient);
       httpsPort = data.https_port || 8443;
       const interfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
 
@@ -112,8 +312,7 @@
     try {
       const res = await fetch("/api/pin/rotate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ current_pin: currentPin || null }),
+        headers: localAdminHeaders({ "Content-Type": "application/json" }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -128,6 +327,29 @@
       showBanner("Tidak dapat terhubung ke server untuk mengganti PIN.", "error");
     } finally {
       rotatePinBtn.disabled = false;
+    }
+  });
+
+  lockRoomBtn.addEventListener("click", async () => {
+    lockRoomBtn.disabled = true;
+    try {
+      const res = await fetch("/api/room/lock", {
+        method: "POST",
+        headers: localAdminHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ locked: !roomLocked }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showBanner(err.error || "Gagal mengubah status kunci sesi.", "error");
+        return;
+      }
+      const data = await res.json();
+      roomLocked = Boolean(data.locked);
+      updateLockButton();
+    } catch {
+      showBanner("Tidak dapat menghubungi server untuk mengunci sesi.", "error");
+    } finally {
+      lockRoomBtn.disabled = false;
     }
   });
 
@@ -433,13 +655,47 @@
       switch (msg.type) {
         case "welcome_receiver":
           peerId = msg.peer_id;
-          currentPin = msg.pin;
-          pinDisplay.textContent = msg.pin;
+          isLocalClient = Boolean(msg.is_local);
+          roomLocked = Boolean(msg.locked);
+          updateLockButton();
+          if (msg.pin) {
+            currentPin = msg.pin;
+            pinDisplay.textContent = msg.pin;
+          } else {
+            pinDisplay.textContent = "------";
+          }
+          loadReceivedFiles();
           if (msg.active_presenter) {
             enterStage(msg.active_presenter.name);
           } else {
             teardownStream();
           }
+          break;
+
+        case "auth_error":
+          showBanner(msg.message || "Akses ditolak.", "error");
+          setWsBadge("error", "Akses Dibatasi");
+          break;
+
+        case "room_lock_updated":
+          roomLocked = Boolean(msg.locked);
+          updateLockButton();
+          break;
+
+        case "file_received":
+          if (msg.file) {
+            receivedFiles = [
+              msg.file,
+              ...receivedFiles.filter((f) => f.id !== msg.file.id),
+            ];
+            renderFilesList();
+            showStageToast(msg.file);
+          }
+          break;
+
+        case "file_removed":
+          receivedFiles = receivedFiles.filter((f) => f.id !== msg.file_id);
+          renderFilesList();
           break;
 
         case "pin_updated":

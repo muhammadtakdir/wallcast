@@ -19,6 +19,16 @@
   const slideFilesStatus = document.getElementById("slideFilesStatus");
   const cameraSetup = document.getElementById("cameraSetup");
   const cameraFacingSelect = document.getElementById("cameraFacingSelect");
+  const fileTransferSetup = document.getElementById("fileTransferSetup");
+  const pickTransferFilesBtn = document.getElementById("pickTransferFilesBtn");
+  const transferFilesInput = document.getElementById("transferFilesInput");
+  const transferFilesHint = document.getElementById("transferFilesHint");
+  const transferQueueList = document.getElementById("transferQueueList");
+  const uploadProgressWrap = document.getElementById("uploadProgressWrap");
+  const uploadProgressFill = document.getElementById("uploadProgressFill");
+  const uploadProgressText = document.getElementById("uploadProgressText");
+  const sentFilesList = document.getElementById("sentFilesList");
+  const qualityField = document.getElementById("qualityField");
   const qualitySelect = document.getElementById("qualitySelect");
   const audioRow = document.getElementById("audioRow");
   const audioCheckbox = document.getElementById("audioCheckbox");
@@ -86,8 +96,10 @@
   let hasGetUserMedia = false;
   let hasCanvasStream = false;
 
-  let activeMode = "screen"; // "screen" | "slides" | "camera" | "whiteboard"
+  let activeMode = "screen"; // "screen" | "slides" | "camera" | "whiteboard" | "files"
   let currentFacingMode = "environment";
+  let transferFiles = [];
+  let sentFiles = [];
 
   let ws = null;
   let pingTimer = null;
@@ -166,7 +178,12 @@
 
     slidesSetup.classList.toggle("hidden", mode !== "slides");
     cameraSetup.classList.toggle("hidden", mode !== "camera");
-    audioRow.classList.toggle("hidden", mode === "slides" || mode === "whiteboard");
+    fileTransferSetup.classList.toggle("hidden", mode !== "files");
+    qualityField.classList.toggle("hidden", mode === "files");
+    audioRow.classList.toggle(
+      "hidden",
+      mode === "slides" || mode === "whiteboard" || mode === "files"
+    );
 
     if (mode === "camera") {
       audioHint.innerHTML =
@@ -176,6 +193,8 @@
       startShareBtn.textContent = "🖼️ Mulai Share Slide";
     } else if (mode === "whiteboard") {
       startShareBtn.textContent = "✏️ Mulai Papan Tulis";
+    } else if (mode === "files") {
+      startShareBtn.textContent = "📤 Kirim File ke Layar Utama";
     } else {
       audioHint.innerHTML =
         'Saat browser membuka pilihan layar, pastikan opsi <em>"Share tab audio"</em> atau <em>"Share system audio"</em> juga dicentang.';
@@ -337,7 +356,10 @@
     slideFilesStatus.textContent = `Memuat PDF ${file.name}...`;
     try {
       const data = new Uint8Array(await file.arrayBuffer());
-      const pdfDoc = await window.pdfjsLib.getDocument({ data }).promise;
+      const pdfDoc = await window.pdfjsLib.getDocument({
+        data,
+        isEvalSupported: false,
+      }).promise;
       const newSlides = [];
       for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
         newSlides.push({
@@ -457,6 +479,138 @@
     handleMixedSlideFiles(addMoreFilesInput.files, false);
     addMoreFilesInput.value = "";
   });
+
+  function formatFileSize(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 1024) return `${bytes || 0} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function renderTransferQueue() {
+    transferQueueList.innerHTML = "";
+    transferQueueList.classList.toggle("hidden", transferFiles.length === 0);
+    if (transferFiles.length === 0) {
+      transferFilesHint.textContent =
+        "Pilih file apa saja (.pptx, .pdf, .docx, .xlsx, video, gambar, .zip — maks. 100 MB per kiriman; file program/skrip/makro diblokir demi keamanan).";
+      return;
+    }
+
+    const totalBytes = transferFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+    transferFilesHint.textContent = `${transferFiles.length} file dipilih (${formatFileSize(totalBytes)}).`;
+    transferFiles.forEach((file) => {
+      const row = document.createElement("div");
+      row.className = "file-item";
+      const meta = document.createElement("div");
+      meta.className = "file-meta";
+      const nm = document.createElement("div");
+      nm.className = "file-name";
+      nm.textContent = file.name;
+      const sub = document.createElement("div");
+      sub.className = "file-sub";
+      sub.textContent = formatFileSize(file.size);
+      meta.appendChild(nm);
+      meta.appendChild(sub);
+      row.appendChild(meta);
+      transferQueueList.appendChild(row);
+    });
+  }
+
+  function renderSentHistory() {
+    sentFilesList.innerHTML = "";
+    sentFilesList.classList.toggle("hidden", sentFiles.length === 0);
+    sentFiles.forEach((f) => {
+      const row = document.createElement("div");
+      row.className = "file-item";
+      const meta = document.createElement("div");
+      meta.className = "file-meta";
+      const nm = document.createElement("div");
+      nm.className = "file-name";
+      nm.textContent = `Terkirim: ${f.saved_name || f.name}`;
+      const sub = document.createElement("div");
+      sub.className = "file-sub";
+      sub.textContent = `${formatFileSize(f.size)}`;
+      meta.appendChild(nm);
+      meta.appendChild(sub);
+      row.appendChild(meta);
+      sentFilesList.appendChild(row);
+    });
+  }
+
+  pickTransferFilesBtn.addEventListener("click", () => {
+    transferFilesInput.value = "";
+    transferFilesInput.click();
+  });
+
+  transferFilesInput.addEventListener("change", () => {
+    transferFiles = Array.from(transferFilesInput.files || []);
+    renderTransferQueue();
+  });
+
+  function uploadSelectedFiles(pin, senderName) {
+    return new Promise((resolve) => {
+      const formData = new FormData();
+      transferFiles.forEach((file) => {
+        formData.append("files", file, file.name);
+      });
+
+      uploadProgressWrap.classList.remove("hidden");
+      uploadProgressFill.style.width = "0%";
+      uploadProgressText.textContent = "Mengirim 0%...";
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/files/upload");
+      xhr.setRequestHeader("X-WallCast-Pin", pin);
+      xhr.setRequestHeader("X-WallCast-Sender", encodeURIComponent(senderName));
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+          uploadProgressFill.style.width = `${pct}%`;
+          uploadProgressText.textContent = `Mengirim ${pct}% (${formatFileSize(ev.loaded)} / ${formatFileSize(ev.total)})`;
+        }
+      };
+
+      xhr.onload = () => {
+        uploadProgressWrap.classList.add("hidden");
+        startShareBtn.disabled = false;
+        let payload = {};
+        try {
+          payload = JSON.parse(xhr.responseText || "{}");
+        } catch {
+          // ignore
+        }
+
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const uploaded = Array.isArray(payload.uploaded) ? payload.uploaded : [];
+          sentFiles = uploaded.concat(sentFiles).slice(0, 10);
+          renderSentHistory();
+          transferFiles = [];
+          transferFilesInput.value = "";
+          renderTransferQueue();
+          showStatus(
+            `${uploaded.length} file berhasil dikirim ke PC Command Center.`,
+            "success"
+          );
+        } else {
+          showStatus(payload.error || `Gagal mengirim file (HTTP ${xhr.status}).`, "error");
+          if (xhr.status === 403) {
+            pinInput.focus();
+            pinInput.select();
+          }
+        }
+        resolve();
+      };
+
+      xhr.onerror = () => {
+        uploadProgressWrap.classList.add("hidden");
+        startShareBtn.disabled = false;
+        showStatus("Koneksi terputus saat mengirim file.", "error");
+        resolve();
+      };
+
+      xhr.send(formData);
+    });
+  }
 
   function currentStrokeList() {
     if (activeMode === "whiteboard") return wbStrokes;
@@ -1112,7 +1266,7 @@
     hideStatus();
     const pin = pinInput.value.trim();
     if (!pin) {
-      showStatus("Masukkan PIN 4 digit yang tampil di layar penerima.", "error");
+      showStatus("Masukkan PIN 6 digit yang tampil di layar penerima.", "error");
       pinInput.focus();
       return;
     }
@@ -1123,11 +1277,23 @@
       return;
     }
 
+    if (activeMode === "files" && transferFiles.length === 0) {
+      showStatus("Pilih minimal 1 file untuk dikirim ke PC Command Center.", "error");
+      pickTransferFilesBtn.focus();
+      return;
+    }
+
     const name = nameInput.value.trim() || "Peserta";
     try {
       localStorage.setItem("wallcast_name", name);
     } catch {
       // ignore
+    }
+
+    if (activeMode === "files") {
+      startShareBtn.disabled = true;
+      await uploadSelectedFiles(pin, name);
+      return;
     }
 
     currentQuality = QUALITY_PRESETS[qualitySelect.value] || QUALITY_PRESETS.presentation;

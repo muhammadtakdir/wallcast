@@ -49,6 +49,10 @@
             <span>✏️</span>
             <span>Papan Tulis</span>
           </button>
+          <button class="mode-tab" type="button" data-mode="files">
+            <span>📁</span>
+            <span>Kirim File</span>
+          </button>
         </div>
       </div>
 
@@ -58,8 +62,8 @@
       </div>
 
       <div class="field">
-        <label for="pinInput">PIN Akses (lihat di layar penerima)</label>
-        <input id="pinInput" class="input pin-input" type="text" inputmode="numeric" maxlength="6" placeholder="0000" autocomplete="off">
+        <label for="pinInput">PIN Akses 6 Digit (lihat di layar penerima)</label>
+        <input id="pinInput" class="input pin-input" type="text" inputmode="numeric" maxlength="8" placeholder="000000" autocomplete="off">
       </div>
 
       <div id="slidesSetup" class="field hidden">
@@ -85,7 +89,26 @@
         </select>
       </div>
 
-      <div class="field">
+      <div id="fileTransferSetup" class="field hidden">
+        <label>Kirim File ke PC Command Center (Tanpa WhatsApp)</label>
+        <div class="file-drop">
+          <button id="pickTransferFilesBtn" class="btn" type="button">📁 Pilih File untuk Dikirim</button>
+          <input id="transferFilesInput" type="file" multiple class="hidden">
+          <div id="transferFilesHint" class="hint">
+            Pilih file apa saja (.pptx, .pdf, .docx, .xlsx, video, gambar, .zip — maks. 100 MB per kiriman; file program/skrip/makro diblokir demi keamanan).
+          </div>
+          <div id="transferQueueList" class="file-list hidden"></div>
+          <div id="uploadProgressWrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+            <div class="progress-track">
+              <div id="uploadProgressFill" class="progress-fill"></div>
+            </div>
+            <div id="uploadProgressText" class="hint">Mengirim 0%...</div>
+          </div>
+        </div>
+        <div id="sentFilesList" class="file-list hidden" style="margin-top:6px;"></div>
+      </div>
+
+      <div id="qualityField" class="field">
         <label for="qualitySelect">Kualitas Tampilan</label>
         <select id="qualitySelect" class="select">
           <option value="presentation" selected>Presentasi Tajam (1080p · Teks Jelas)</option>

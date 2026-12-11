@@ -1,17 +1,19 @@
 mod cert;
+mod files;
 mod network;
 mod signaling;
 mod state;
 mod web;
 
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::header;
+use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum_server::tls_rustls::RustlsConfig;
 use clap::Parser;
 use state::AppState;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,13 +32,25 @@ struct Cli {
     #[arg(long, default_value_t = 8080)]
     http_port: u16,
 
-    /// Tentukan PIN akses awal (default: 4 digit acak)
+    /// Tentukan PIN akses awal (default: 6 digit acak)
     #[arg(long)]
     pin: Option<String>,
 
     /// Jangan otomatis membuka browser saat aplikasi dijalankan
     #[arg(long, default_value_t = false)]
     no_open: bool,
+
+    /// Folder tujuan penyimpanan file kiriman peserta (default: Downloads\WallCast_Files)
+    #[arg(long)]
+    upload_dir: Option<PathBuf>,
+
+    /// Izinkan perangkat jaringan lain membuka Layar Penerima (dengan PIN)
+    #[arg(long, default_value_t = false)]
+    allow_remote_receivers: bool,
+
+    /// Batas maksimal ukuran per kiriman file dalam MB (default: 100 MB)
+    #[arg(long, default_value_t = 100)]
+    max_upload_mb: u64,
 }
 
 fn extract_host_without_port(host_header: Option<&str>, fallback: &str) -> String {
@@ -51,6 +65,16 @@ fn extract_host_without_port(host_header: Option<&str>, fallback: &str) -> Strin
     raw.split(':').next().unwrap_or(fallback).to_string()
 }
 
+fn is_loopback_host_header(host_header: Option<&str>) -> bool {
+    let Some(raw) = host_header.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let host_only = extract_host_without_port(Some(raw), "");
+    host_only.eq_ignore_ascii_case("127.0.0.1")
+        || host_only.eq_ignore_ascii_case("localhost")
+        || host_only == "[::1]"
+}
+
 async fn http_loopback_or_redirect(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -58,6 +82,19 @@ async fn http_loopback_or_redirect(
     next: Next,
 ) -> Response {
     if addr.ip().is_loopback() {
+        let host_hdr = web::request_host(req.headers(), req.uri());
+        if !is_loopback_host_header(host_hdr) {
+            tracing::warn!(
+                "Blocked loopback request with non-loopback host {:?} from {}",
+                host_hdr,
+                addr.ip()
+            );
+            return (
+                StatusCode::FORBIDDEN,
+                "Host header tidak diizinkan untuk akses lokal.",
+            )
+                .into_response();
+        }
         return next.run(req).await;
     }
 
@@ -66,10 +103,7 @@ async fn http_loopback_or_redirect(
         .first()
         .map(|i| i.ip.as_str())
         .unwrap_or("127.0.0.1");
-    let host_header = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok());
+    let host_header = web::request_host(req.headers(), req.uri());
     let host = extract_host_without_port(host_header, fallback_host);
     let path_and_query = req
         .uri()
@@ -85,6 +119,7 @@ fn print_startup_banner(
     interfaces: &[network::NetworkInterface],
     https_port: u16,
     pin: &str,
+    upload_dir: &std::path::Path,
 ) {
     println!("==============================================================");
     println!("  WallCast - Share Screen LAN & Command Center");
@@ -105,7 +140,9 @@ fn print_startup_banner(
             );
         }
     }
-    println!("  PIN Akses               : {pin}");
+    println!("  PIN Akses (6 digit)     : {pin}");
+    println!("  Folder File Masuk       : {}", upload_dir.display());
+    println!("  Keamanan                : Rate-limit PIN + Drop-box privat + Lock sesi");
     println!("--------------------------------------------------------------");
     println!("  Tips Windows Firewall:");
     println!("  Jika muncul popup Windows Defender Firewall, klik 'Allow'");
@@ -148,11 +185,18 @@ async fn main() {
         }
     };
 
+    let upload_dir = cli.upload_dir.unwrap_or_else(files::default_upload_dir);
+    let max_upload_bytes = cli.max_upload_mb.max(1).saturating_mul(1024 * 1024);
     let state = Arc::new(AppState::new(
         cli.port,
         cli.http_port,
         interfaces.clone(),
         cli.pin,
+        upload_dir.clone(),
+        cli.allow_remote_receivers,
+        max_upload_bytes,
+        500 * 1024 * 1024,
+        50,
     ));
     let initial_pin = state.current_pin().await;
 
@@ -206,7 +250,7 @@ async fn main() {
         }
     };
 
-    print_startup_banner(&receiver_url, &interfaces, cli.port, &initial_pin);
+    print_startup_banner(&receiver_url, &interfaces, cli.port, &initial_pin, &upload_dir);
 
     if !cli.no_open {
         let open_url = receiver_url.clone();

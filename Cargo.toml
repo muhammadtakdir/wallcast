@@ -5,8 +5,8 @@ edition = "2021"
 description = "WallCast — Lightweight zero-install LAN screen sharing for command centers and local presentations"
 
 [dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal"] }
-axum = { version = "0.8", features = ["ws", "json"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "fs", "io-util"] }
+axum = { version = "0.8", features = ["ws", "json", "multipart"] }
 axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }

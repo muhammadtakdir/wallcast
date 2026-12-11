@@ -42,10 +42,13 @@
 
         <div class="pin-panel">
           <div>
-            <div class="pin-label">PIN Akses Presentasi</div>
-            <div id="pinDisplay" class="pin-digits">----</div>
+            <div class="pin-label">PIN Akses Presentasi (6 digit)</div>
+            <div id="pinDisplay" class="pin-digits">------</div>
           </div>
-          <button id="rotatePinBtn" class="btn" type="button">🔄 Ganti PIN</button>
+          <div class="row">
+            <button id="rotatePinBtn" class="btn hidden" type="button">🔄 Ganti PIN</button>
+            <button id="lockRoomBtn" class="btn hidden" type="button">🔒 Kunci Sesi</button>
+          </div>
         </div>
 
         <div class="row">
@@ -72,6 +75,20 @@
       </aside>
     </main>
 
+    <section id="filesCard" class="card">
+      <div class="row-between">
+        <div class="row">
+          <h2 class="card-title" style="margin: 0;">File Masuk dari Peserta</h2>
+          <span id="filesCountBadge" class="slide-counter">0 file</span>
+        </div>
+        <button id="openFolderBtn" class="btn btn-sm hidden" type="button">Buka Folder</button>
+      </div>
+      <div id="uploadDirText" class="hint">Folder penyimpanan: -</div>
+      <div id="receivedFilesList" class="file-list">
+        <div class="hint">Belum ada file dikirim. Peserta dapat mengirim PPTX, PDF, Word, Excel, gambar, atau video lewat menu "Kirim File".</div>
+      </div>
+    </section>
+
     <div class="footer-link">
       Ingin membagikan layar dari PC ini? <a href="/">Buka Mode Presenter</a>
     </div>
@@ -84,6 +101,8 @@
     <button id="audioUnlockBtn" class="audio-unlock-btn hidden" type="button">
       🔊 Klik untuk Aktifkan Suara
     </button>
+
+    <div id="stageFileToast" class="toast hidden"></div>
 
     <div id="hudBar" class="hud">
       <div class="hud-meta">
