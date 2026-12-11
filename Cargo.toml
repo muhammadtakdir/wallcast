@@ -1,6 +1,6 @@
 [package]
 name = "wallcast"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 description = "WallCast — Lightweight zero-install LAN screen sharing for command centers and local presentations"
 
