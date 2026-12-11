@@ -19,11 +19,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PRESENTER_HTML: &str = include_str!("../web/presenter.html");
 const RECEIVER_HTML: &str = include_str!("../web/receiver.html");
+const CONTROL_HTML: &str = include_str!("../web/control.html");
 const STYLE_CSS: &str = include_str!("../web/style.css");
 const PRESENTER_JS: &str = include_str!("../web/presenter.js");
 const RECEIVER_JS: &str = include_str!("../web/receiver.js");
+const CONTROL_JS: &str = include_str!("../web/control.js");
 const PDF_JS: &[u8] = include_bytes!("../web/vendor/pdf.min.js");
 const PDF_WORKER_JS: &[u8] = include_bytes!("../web/vendor/pdf.worker.min.js");
+
+const MAX_FILES_PER_REQUEST: usize = 10;
 
 const CSP_POLICY: &str = "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
@@ -35,6 +39,8 @@ struct InfoResponse {
     is_local: bool,
     local_token: Option<String>,
     locked: bool,
+    allow_remote_receivers: bool,
+    remote_viewer_count: usize,
     max_upload_mb: u64,
 }
 
@@ -46,6 +52,11 @@ pub struct QrQuery {
 #[derive(Deserialize)]
 struct SetLockBody {
     locked: bool,
+}
+
+#[derive(Deserialize)]
+struct SetRemoteViewersBody {
+    allowed: bool,
 }
 
 #[derive(Serialize)]
@@ -61,12 +72,16 @@ struct FilesListResponse {
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
+    let body_limit = (state.max_upload_bytes as usize).saturating_add(4 * 1024 * 1024);
+
     Router::new()
         .route("/", get(presenter_page))
         .route("/receiver", get(receiver_page))
+        .route("/control", get(control_page))
         .route("/static/style.css", get(style_css))
         .route("/static/presenter.js", get(presenter_js))
         .route("/static/receiver.js", get(receiver_js))
+        .route("/static/control.js", get(control_js))
         .route("/static/pdf.min.js", get(pdf_js))
         .route("/static/pdf.worker.min.js", get(pdf_worker_js))
         .route("/ws", get(signaling::ws_handler))
@@ -74,10 +89,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/qr", get(api_qr))
         .route("/api/pin/rotate", post(api_pin_rotate))
         .route("/api/room/lock", post(api_set_lock))
+        .route("/api/room/remote-viewers", post(api_set_remote_viewers))
         .route("/api/files", get(api_list_files))
         .route(
             "/api/files/upload",
-            post(api_upload_files).layer(DefaultBodyLimit::disable()),
+            post(api_upload_files).layer(DefaultBodyLimit::max(body_limit)),
         )
         .route("/api/files/open-folder", post(api_open_folder))
         .route("/api/files/{id}/download", get(api_download_file))
@@ -87,7 +103,43 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+pub fn is_loopback_host_header(host_header: Option<&str>) -> bool {
+    let Some(raw) = host_header.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let host_only = if raw.starts_with('[') {
+        match raw.find(']') {
+            Some(end) => &raw[..=end],
+            None => raw,
+        }
+    } else {
+        raw.split(':').next().unwrap_or("")
+    };
+    host_only.eq_ignore_ascii_case("127.0.0.1")
+        || host_only.eq_ignore_ascii_case("localhost")
+        || host_only == "[::1]"
+}
+
 async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    if let Some(ConnectInfo(addr)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
+        if addr.ip().is_loopback() {
+            let host_hdr = request_host(req.headers(), req.uri());
+            if !is_loopback_host_header(host_hdr) {
+                tracing::warn!(
+                    "Blocked loopback request with non-loopback host {:?} from {} to {}",
+                    host_hdr,
+                    addr.ip(),
+                    req.uri().path()
+                );
+                return (
+                    StatusCode::FORBIDDEN,
+                    "Host header tidak diizinkan untuk akses lokal.",
+                )
+                    .into_response();
+            }
+        }
+    }
+
     let is_api = req.uri().path().starts_with("/api/");
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
@@ -134,6 +186,12 @@ fn strip_default_port<'a>(host: &'a str, scheme: &str) -> &'a str {
 }
 
 pub fn verify_same_origin(headers: &HeaderMap, uri: &Uri) -> bool {
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if sfs.trim().eq_ignore_ascii_case("cross-site") {
+            return false;
+        }
+    }
+
     let Some(origin_val) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };
@@ -222,6 +280,18 @@ async fn receiver_page() -> Html<&'static str> {
     Html(RECEIVER_HTML)
 }
 
+async fn control_page(ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
+    if !addr.ip().is_loopback() {
+        tracing::warn!("Blocked remote access to /control from {}", addr.ip());
+        return (
+            StatusCode::FORBIDDEN,
+            "Panel Operator hanya tersedia di PC Command Center lokal.",
+        )
+            .into_response();
+    }
+    Html(CONTROL_HTML).into_response()
+}
+
 async fn style_css() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
@@ -246,6 +316,16 @@ async fn receiver_js() -> impl IntoResponse {
             (header::CACHE_CONTROL, "no-store"),
         ],
         RECEIVER_JS,
+    )
+}
+
+async fn control_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        CONTROL_JS,
     )
 }
 
@@ -279,14 +359,25 @@ async fn api_info(
     } else {
         None
     };
+    let remote_viewer_count = if is_local {
+        state.remote_viewer_count().await
+    } else {
+        0
+    };
 
     Json(InfoResponse {
         https_port: state.https_port,
         http_port: state.http_port,
-        interfaces: state.interfaces.clone(),
+        interfaces: if is_local {
+            state.interfaces.clone()
+        } else {
+            Vec::new()
+        },
         is_local,
         local_token,
         locked: state.is_locked().await,
+        allow_remote_receivers: state.allow_remote_receivers().await,
+        remote_viewer_count,
         max_upload_mb: (state.max_upload_bytes / (1024 * 1024)).max(1),
     })
 }
@@ -309,7 +400,31 @@ pub fn render_qr_svg(url: &str) -> Result<String, String> {
     Ok(svg_xml)
 }
 
-async fn api_qr(Query(query): Query<QrQuery>) -> Response {
+pub fn is_allowed_qr_url(url: &str, state: &AppState) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return false;
+    }
+
+    let port = state.https_port;
+    if trimmed == format!("https://127.0.0.1:{port}")
+        || trimmed == format!("https://localhost:{port}")
+    {
+        return true;
+    }
+
+    state
+        .interfaces
+        .iter()
+        .any(|iface| trimmed == format!("https://{}:{port}", iface.ip))
+}
+
+async fn api_qr(State(state): State<Arc<AppState>>, Query(query): Query<QrQuery>) -> Response {
+    if !is_allowed_qr_url(&query.url, &state) {
+        tracing::warn!("Rejected /api/qr request with non-server URL: {}", query.url);
+        return (StatusCode::BAD_REQUEST, "Alamat QR tidak diizinkan.").into_response();
+    }
+
     match render_qr_svg(&query.url) {
         Ok(svg_xml) => (
             StatusCode::OK,
@@ -351,6 +466,25 @@ async fn api_set_lock(
 
     let locked = state.set_locked(body.locked).await;
     (StatusCode::OK, Json(serde_json::json!({ "locked": locked }))).into_response()
+}
+
+async fn api_set_remote_viewers(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    uri: Uri,
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<SetRemoteViewersBody>,
+) -> Response {
+    if let Err(resp) = verify_local_admin(addr, &headers, &uri, &state) {
+        return resp;
+    }
+
+    let (allowed, count) = state.set_allow_remote_receivers(body.allowed).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "allowed": allowed, "count": count })),
+    )
+        .into_response()
 }
 
 fn decode_percent_utf8(raw: &str) -> String {
@@ -470,6 +604,15 @@ async fn api_upload_files(
         }
     }
 
+    let Ok(_upload_permit) = state.upload_semaphore.clone().try_acquire_owned() else {
+        tracing::warn!("Rejected upload from {}: too many concurrent uploads", addr.ip());
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "Server sedang memproses kiriman lain. Tunggu beberapa detik dan coba lagi." })),
+        )
+            .into_response();
+    };
+
     if let Err(err_msg) = state.upload_quota_check(0).await {
         tracing::warn!("Rejected upload from {}: {}", addr.ip(), err_msg);
         return (
@@ -478,6 +621,22 @@ async fn api_upload_files(
         )
             .into_response();
     }
+
+    struct InflightBytesGuard {
+        state: Arc<AppState>,
+        reserved: u64,
+    }
+    impl Drop for InflightBytesGuard {
+        fn drop(&mut self) {
+            if self.reserved > 0 {
+                self.state.release_inflight_bytes(self.reserved);
+            }
+        }
+    }
+    let mut inflight_guard = InflightBytesGuard {
+        state: state.clone(),
+        reserved: 0,
+    };
 
     let sender_raw = headers
         .get("x-wallcast-sender")
@@ -522,6 +681,14 @@ async fn api_upload_files(
             continue;
         };
 
+        if uploaded.len() >= MAX_FILES_PER_REQUEST {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("Maksimal {MAX_FILES_PER_REQUEST} file per sekali kirim.") })),
+            )
+                .into_response();
+        }
+
         let sanitized = files::sanitize_filename(&orig_name);
         if files::is_upload_blocked(&sanitized) {
             tracing::warn!(
@@ -544,24 +711,44 @@ async fn api_upload_files(
                 .into_response();
         }
 
-        let (saved_name, dest_path) = files::unique_destination(&state.upload_dir, &sanitized);
-        if !files::is_path_within_dir(&state.upload_dir, &dest_path) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "Nama file tidak valid." })),
-            )
-                .into_response();
-        }
-
-        let mut out_file = match tokio::fs::File::create(&dest_path).await {
-            Ok(f) => f,
-            Err(err) => {
+        let mut saved_dest: Option<(String, std::path::PathBuf, tokio::fs::File)> = None;
+        let mut open_err: Option<std::io::Error> = None;
+        for _ in 0..5 {
+            let (cand_name, cand_path) = files::unique_destination(&state.upload_dir, &sanitized);
+            if !files::is_path_within_dir(&state.upload_dir, &cand_path) {
                 return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": format!("Gagal menyimpan file {saved_name}: {err}") })),
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "Nama file tidak valid." })),
                 )
                     .into_response();
             }
+            match tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&cand_path)
+                .await
+            {
+                Ok(f) => {
+                    saved_dest = Some((cand_name, cand_path, f));
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    open_err = Some(err);
+                    break;
+                }
+            }
+        }
+
+        let Some((saved_name, dest_path, mut out_file)) = saved_dest else {
+            let err_detail = open_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "file sudah ada".to_string());
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Gagal menyimpan file: {err_detail}") })),
+            )
+                .into_response();
         };
 
         let mut total_size: u64 = 0;
@@ -575,9 +762,10 @@ async fn api_upload_files(
         } {
             match chunk_res {
                 Ok(chunk) => {
-                    total_size = total_size.saturating_add(chunk.len() as u64);
-                    if total_size > state.max_upload_bytes
-                        || batch_bytes.saturating_add(total_size) > state.max_upload_bytes
+                    let chunk_len = chunk.len() as u64;
+                    let next_total = total_size.saturating_add(chunk_len);
+                    if next_total > state.max_upload_bytes
+                        || batch_bytes.saturating_add(next_total) > state.max_upload_bytes
                     {
                         fail_status = StatusCode::PAYLOAD_TOO_LARGE;
                         let limit_mb = (state.max_upload_bytes / (1024 * 1024)).max(1);
@@ -586,11 +774,15 @@ async fn api_upload_files(
                         ));
                         break;
                     }
-                    if let Err(quota_err) = state.upload_quota_check(total_size).await {
+                    if let Err(quota_err) = state.upload_quota_check(chunk_len).await {
                         fail_status = StatusCode::PAYLOAD_TOO_LARGE;
                         write_failed = Some(quota_err);
                         break;
                     }
+                    state.reserve_inflight_bytes(chunk_len);
+                    inflight_guard.reserved = inflight_guard.reserved.saturating_add(chunk_len);
+                    total_size = next_total;
+
                     if let Err(err) = out_file.write_all(&chunk).await {
                         fail_status = StatusCode::INTERNAL_SERVER_ERROR;
                         write_failed = Some(format!("Gagal menulis file: {err}"));
@@ -636,6 +828,8 @@ async fn api_upload_files(
         };
 
         state.add_file(entry.clone()).await;
+        state.release_inflight_bytes(total_size);
+        inflight_guard.reserved = inflight_guard.reserved.saturating_sub(total_size);
         uploaded.push(entry);
     }
 
@@ -678,13 +872,12 @@ async fn api_download_file(
         return (StatusCode::NOT_FOUND, "File sudah dihapus dari disk.").into_response();
     };
 
-    let file_stream = stream::try_unfold(file, |mut f| async move {
-        let mut buf = vec![0u8; 64 * 1024];
+    let file_stream = stream::try_unfold((file, vec![0u8; 64 * 1024]), |(mut f, mut buf)| async move {
         match f.read(&mut buf).await {
             Ok(0) => Ok(None),
             Ok(n) => {
-                buf.truncate(n);
-                Ok(Some((Bytes::from(buf), f)))
+                let chunk = Bytes::copy_from_slice(&buf[..n]);
+                Ok(Some((chunk, (f, buf))))
             }
             Err(err) => Err(err),
         }
@@ -873,5 +1066,42 @@ mod tests {
         let mut h2_default_origin = HeaderMap::new();
         h2_default_origin.insert(header::ORIGIN, HeaderValue::from_static("https://192.168.1.7"));
         assert!(verify_same_origin(&h2_default_origin, &h2_default_uri));
+
+        // Sec-Fetch-Site cross-site rejection
+        let mut sfs_cross = ok_headers.clone();
+        sfs_cross.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!verify_same_origin(&sfs_cross, &uri_local));
+
+        let mut sfs_same = ok_headers.clone();
+        sfs_same.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(verify_same_origin(&sfs_same, &uri_local));
+    }
+
+    #[test]
+    fn validates_qr_urls_and_loopback_hosts() {
+        let state = AppState::new(
+            8443,
+            8080,
+            vec![NetworkInterface {
+                name: "Wi-Fi".into(),
+                ip: "192.168.1.10".into(),
+                score: 400,
+            }],
+            Some("123456".into()),
+            std::path::PathBuf::from("WallCast_Files_test"),
+            false,
+            100 * 1024 * 1024,
+            500 * 1024 * 1024,
+            50,
+        );
+
+        assert!(is_allowed_qr_url("https://192.168.1.10:8443", &state));
+        assert!(is_allowed_qr_url("https://127.0.0.1:8443", &state));
+        assert!(!is_allowed_qr_url("https://phishing.example", &state));
+        assert!(!is_allowed_qr_url("https://192.168.1.10:8443/evil", &state));
+
+        assert!(is_loopback_host_header(Some("127.0.0.1:8080")));
+        assert!(is_loopback_host_header(Some("localhost:18443")));
+        assert!(!is_loopback_host_header(Some("evil.example:8080")));
     }
 }

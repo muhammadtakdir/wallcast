@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WallCast — Panel Operator</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">W</div>
+        <div>
+          <h1>WallCast — Panel Operator</h1>
+          <p>Kontrol antrean presenter, thumbnail layar, PIN, dan file masuk (khusus Monitor Operator)</p>
+        </div>
+      </div>
+      <div class="row">
+        <a class="btn" href="/receiver" target="_blank" style="text-decoration: none;">
+          🖥️ Buka Layar Utama (/receiver)
+        </a>
+        <div class="badge">
+          <span class="dot warn" id="wsDot"></span>
+          <span id="wsStatusText">Menghubungkan...</span>
+        </div>
+      </div>
+    </header>
+
+    <div id="controlBanner" class="alert info hidden"></div>
+
+    <section class="card">
+      <div class="row-between">
+        <div>
+          <div class="pin-label">PIN Akses 6 Digit</div>
+          <div id="pinDisplay" class="pin-digits">------</div>
+        </div>
+        <div class="row" style="flex: 1; justify-content: flex-end;">
+          <select id="ifaceSelect" class="select hidden" style="width: auto; padding: 8px 12px; font-size: 0.88rem;"></select>
+          <span id="presenterUrl" class="hint" style="font-family: var(--font-mono); color: var(--accent);"></span>
+          <button id="copyUrlBtn" class="btn btn-sm" type="button">📋 Salin Alamat</button>
+          <button id="rotatePinBtn" class="btn" type="button">🔄 Ganti PIN</button>
+          <button id="lockRoomBtn" class="btn" type="button">🔒 Kunci Sesi</button>
+          <button id="remoteViewersBtn" class="btn" type="button" title="Izinkan peserta di LAN ikut menonton layar utama (read-only dengan PIN)">👁️ Penonton LAN: Nonaktif</button>
+          <button id="standbyAllBtn" class="btn" type="button">⏸️ Layar Standby</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="presentersCard" class="card">
+      <div class="row-between">
+        <div class="row">
+          <h2 class="card-title" style="margin: 0;">Presenter Terhubung (Pilih Layar Utama)</h2>
+          <span id="presentersCountBadge" class="slide-counter">0 presenter</span>
+        </div>
+        <span class="hint">Klik thumbnail atau tekan angka 1-8 untuk menampilkan ke Layar Utama</span>
+      </div>
+      <div id="controlPresenterGrid" class="presenter-grid">
+        <div class="hint">Belum ada presenter terhubung. Presenter yang masuk dengan PIN akan muncul di sini beserta preview layarnya.</div>
+      </div>
+    </section>
+
+    <section id="filesCard" class="card">
+      <div class="row-between">
+        <div class="row">
+          <h2 class="card-title" style="margin: 0;">File Masuk dari Peserta</h2>
+          <span id="filesCountBadge" class="slide-counter">0 file</span>
+        </div>
+        <button id="openFolderBtn" class="btn btn-sm" type="button">Buka Folder</button>
+      </div>
+      <div id="uploadDirText" class="hint">Folder penyimpanan: -</div>
+      <div id="receivedFilesList" class="file-list">
+        <div class="hint">Belum ada file dikirim. Peserta dapat mengirim PPTX, PDF, Word, Excel, gambar, atau video lewat menu "Kirim File".</div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/control.js"></script>
+</body>
+</html>

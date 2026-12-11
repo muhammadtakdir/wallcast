@@ -6,7 +6,7 @@ Aplikasi share screen LAN ringan, gratis, tanpa batas waktu, dan dapat berjalan 
 
 Tidak perlu install Rust atau dependensi apa pun - cukup unduh 1 file portable di bawah ini dan jalankan di PC Command Center:
 
-- Download langsung: [`wallcast.exe` (~5,4 MB)](https://github.com/muhammadtakdir/wallcast/raw/main/dist/wallcast.exe)
+- Download langsung: [`wallcast.exe` (~5,9 MB)](https://github.com/muhammadtakdir/wallcast/raw/main/dist/wallcast.exe)
 - Halaman Releases: [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest)
 
 ## Keunggulan Utama
@@ -14,19 +14,27 @@ Tidak perlu install Rust atau dependensi apa pun - cukup unduh 1 file portable d
 - **1 File Portable (`wallcast.exe`)**: Cukup salin dan jalankan di PC penerima (Command Center). Tidak perlu instalasi di laptop atau HP peserta (Windows, macOS, Linux, Android, iOS/iPadOS).
 - **Tanpa Batas Waktu dan Tanpa Internet**: Koneksi video dan audio langsung peer-to-peer (WebRTC) lewat LAN/Wi-Fi.
 - **Keamanan PIN 6 Digit dan Anti Brute-Force**: Mencegah peserta salah kirim atau menebak PIN (5 kali salah otomatis diblokir sementara 5 menit).
+- **Multi-Presenter dengan Preview Thumbnail Terpisah**: Hingga 8 peserta dapat terhubung bersamaan. Preview thumbnail antrean dan daftar file masuk tampil privat di **Panel Operator** (`/control`), bukan di layar besar (`/receiver`). Operator memilih layar yang tampil dengan 1 klik atau tombol angka `1`-`8`.
+- **Hemat CPU, RAM, dan Wi-Fi**: Hanya presenter yang sedang tampil di layar besar yang mengalirkan video WebRTC; presenter lain berada dalam mode standby hemat daya.
+- **Mode Penonton LAN (Opsional dengan PIN)**: Operator dapat mengaktifkan izin **Penonton LAN** dengan 1 klik agar peserta di ponsel, tablet, atau laptop yang duduk jauh dari proyektor maupun peserta lapangan yang sedang berbagi kamera bisa ikut menonton layar utama secara read-only.
 - **Dukungan Audio dan Kontrol Layar**: Berbagi audio presentasi/video, kontrol HUD otomatis (mute, volume, fit/fill, fullscreen `F`, putuskan presenter), serta tombol ganti sumber layar.
 - **Kirim File Lokal (Pengganti WhatsApp)**: Peserta rapat dapat mengirim file `.pptx`, `.pdf`, `.docx`, `.xlsx`, video, atau foto langsung ke PC Command Center lewat LAN.
 - **QR Code Otomatis (Offline)**: Peserta cukup scan QR atau ketik alamat HTTPS yang tampil di layar utama.
 
 ## Cara Pakai Cepat di Command Center
 
-1. Jalankan `wallcast.exe` di PC yang terhubung ke layar besar Command Center.
-2. Browser di PC tersebut akan otomatis terbuka di halaman **Layar Penerima** (`http://127.0.0.1:8080/receiver`) tanpa peringatan sertifikat SSL.
-3. Klik **"Layar Penuh & Aktifkan Audio"** agar layar siap menerima suara dan tampil penuh.
-4. Di laptop atau HP peserta (presenter):
+1. Jalankan `wallcast.exe` di PC Command Center.
+2. Browser otomatis membuka **Layar Utama** (`http://127.0.0.1:8080/receiver`) untuk ditampilkan ke videowall / layar besar (tampilan bersih: hanya QR Code & PIN saat standby, serta layar presenter aktif saat live).
+3. Untuk mengatur antrean presenter atau membuka file kiriman peserta tanpa terlihat di layar besar, klik **Buka Panel Operator** atau buka `http://127.0.0.1:8080/control` pada monitor operator (Monitor 1).
+4. Klik **"Layar Penuh & Aktifkan Audio"** pada Layar Utama agar suara presentasi aktif dan tampil penuh.
+5. Di laptop atau HP peserta (presenter):
    - Pastikan berada di jaringan Wi-Fi / LAN yang sama.
    - Scan QR Code di layar besar atau buka alamat HTTPS yang tertera (misalnya `https://192.168.1.10:8443`).
    - Masukkan **PIN 6 digit** yang tampil di layar penerima, isi nama Anda, pilih kualitas, lalu klik **"Mulai Share Screen"**.
+6. Jika ada beberapa peserta yang terhubung bersamaan:
+   - Presenter pertama langsung tampil di layar utama; peserta berikutnya otomatis masuk ke antrean dalam status **STANDBY** (tanpa memutus presenter yang sedang tampil).
+   - Operator dapat melihat **preview thumbnail** masing-masing presenter di **Panel Operator (`/control`)**, lalu klik thumbnail mana saja atau tekan tombol angka `1` sampai `8` untuk berpindah layar secara instan.
+   - Klik **Layar Standby** di Panel Operator (atau **Standby** di HUD) untuk kembali ke tampilan QR tanpa memutus koneksi presenter yang sedang antre.
 
 ## Penggunaan di Ponsel dan Tablet (Android / iPhone / iPad)
 
@@ -47,12 +55,22 @@ Peserta rapat di ponsel, tablet, maupun laptop dapat mengirim file presentasi at
 3. Klik **Kirim File ke Layar Utama** dan pantau progres unggahan secara langsung.
 4. File otomatis tersimpan di folder `Downloads\WallCast_Files` pada PC Command Center (atau sesuai opsi `--upload-dir`) dan langsung muncul di panel **File Masuk dari Peserta** dengan tombol **Buka File** dan **Buka Folder** (1 kali klik).
 
+## Mode Penonton LAN (Tonton dari Ponsel / Tablet / Laptop)
+
+Untuk peserta rapat yang duduk jauh dari layar proyektor atau peserta di luar ruangan yang sedang membagikan kamera dan ingin memantau tampilan layar utama di perangkatnya sendiri:
+
+1. Di PC Command Center, operator mengaktifkan tombol **Penonton LAN** pada **Panel Operator** (`/control`) atau pada **Layar Utama** (`/receiver`), atau menjalankan server dengan opsi `--allow-remote-receivers`.
+2. Peserta membuka `https://<IP-SERVER>:8443/receiver` di browser ponsel, tablet, atau laptop (atau klik tautan **Buka Mode Penonton (/receiver)** di bagian bawah halaman presenter — bisa dibuka di tab terpisah sambil tetap berbagi kamera/slide).
+3. Masukkan **PIN 6 digit**, lalu klik **Tonton Layar Utama**.
+4. Mode Penonton LAN bersifat **read-only** (hanya menonton + kontrol mute/volume/fullscreen di perangkat sendiri; tidak menampilkan antrean presenter lain, thumbnail, atau file masuk, dan tidak bisa mengambil alih kontrol operator), dibatasi maksimal **8 penonton LAN bersamaan**, serta nonaktif secara default sampai diizinkan oleh operator. Jika operator mematikan **Penonton LAN**, seluruh penonton jarak jauh otomatis terputus.
+
 ## Fitur Keamanan Bawaan
 
-- **Layar Penerima Khusus PC Utama**: Secara default, mode Layar Penerima (`/receiver`) dan daftar file masuk hanya dapat dibuka dari PC Command Center (`127.0.0.1`), sehingga perangkat lain di LAN tidak bisa mengintip PIN, melihat layar, atau mengunduh file milik peserta lain.
-- **Kunci Sesi (Session Lock)**: Operator dapat menekan **Kunci Sesi** di layar penerima untuk menghentikan sementara presenter baru maupun kiriman file saat presentasi penting sedang berlangsung.
+- **Layar Penerima dan Panel Operator Khusus PC Utama**: Secara default, mode Layar Penerima (`/receiver`), Panel Operator (`/control`), dan daftar file masuk hanya dapat dibuka dari PC Command Center (`127.0.0.1`), sehingga perangkat lain di LAN tidak bisa mengintip PIN, melihat layar, atau mengunduh file milik peserta lain. Bila mode **Penonton LAN** diaktifkan oleh operator, perangkat di jaringan hanya dapat mengakses siaran layar secara read-only dengan PIN 6 digit (maksimal 8 perangkat) tanpa pernah menerima PIN, thumbnail antrean, daftar file, atau tombol kendali operator.
+- **Privasi Layar Besar**: Thumbnail presenter yang sedang mengantre serta daftar file masuk peserta hanya dikirim ke Panel Operator (`/control`), tidak pernah ditampilkan di Layar Utama (`/receiver`).
+- **Kunci Sesi (Session Lock)**: Operator dapat menekan **Kunci Sesi** untuk menghentikan sementara presenter baru maupun kiriman file saat presentasi penting sedang berlangsung.
 - **Filter File Berbahaya dan Protected View**: File program, skrip, pintasan Windows, serta file Office bermakro (`.exe`, `.bat`, `.ps1`, `.vbs`, `.lnk`, `.docm`, `.pptm`, `.xlsm`, dan sejenisnya) ditolak saat upload, dan file yang tersimpan diberi penanda keamanan Windows (`Zone.Identifier`) agar Office membukanya dalam mode Protected View.
-- **Proteksi Browser dan Lokal**: Dilengkapi Content Security Policy (CSP) offline, validasi `Origin` dan `Host`, serta token sesi acak untuk aksi operator lokal.
+- **Proteksi Jaringan dan Anti-DoS**: Dilengkapi batas koneksi WebSocket & presenter per-IP (PC utama dikecualikan agar tidak terblokir), timeout koneksi WebSocket tidak terautentikasi (15 detik), batas upload paralel + reservasi kuota total, validasi URL QR lokal, anti open-redirect, Content Security Policy (CSP) offline, validasi `Origin` dan `Host` (HTTP/1.1 & HTTP/2), serta token sesi acak untuk aksi operator lokal.
 
 ## Catatan Penting Saat Pemakaian
 

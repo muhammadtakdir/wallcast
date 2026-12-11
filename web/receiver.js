@@ -1,8 +1,22 @@
 (() => {
   const standbyView = document.getElementById("standbyView");
+  const remoteViewerGate = document.getElementById("remoteViewerGate");
+  const remoteWsDot = document.getElementById("remoteWsDot");
+  const remoteWsStatusText = document.getElementById("remoteWsStatusText");
+  const remoteViewerAlert = document.getElementById("remoteViewerAlert");
+  const remoteDisabledBox = document.getElementById("remoteDisabledBox");
+  const refreshViewerStatusBtn = document.getElementById("refreshViewerStatusBtn");
+  const remotePinForm = document.getElementById("remotePinForm");
+  const viewerPinInput = document.getElementById("viewerPinInput");
+  const joinViewerBtn = document.getElementById("joinViewerBtn");
+  const remoteWaitingBox = document.getElementById("remoteWaitingBox");
+  const remoteQueueText = document.getElementById("remoteQueueText");
+  const leaveViewerWaitBtn = document.getElementById("leaveViewerWaitBtn");
+
   const stageView = document.getElementById("stageView");
   const wsDot = document.getElementById("wsDot");
   const wsStatusText = document.getElementById("wsStatusText");
+  const queueSummaryPill = document.getElementById("queueSummaryPill");
   const receiverBanner = document.getElementById("receiverBanner");
   const ifaceSelect = document.getElementById("ifaceSelect");
   const presenterUrlEl = document.getElementById("presenterUrl");
@@ -10,7 +24,9 @@
   const pinDisplay = document.getElementById("pinDisplay");
   const rotatePinBtn = document.getElementById("rotatePinBtn");
   const lockRoomBtn = document.getElementById("lockRoomBtn");
+  const remoteViewersBtn = document.getElementById("remoteViewersBtn");
   const readyFullscreenBtn = document.getElementById("readyFullscreenBtn");
+  const openControlBtn = document.getElementById("openControlBtn");
   const qrImage = document.getElementById("qrImage");
 
   const remoteVideo = document.getElementById("remoteVideo");
@@ -22,12 +38,9 @@
   const volumeSlider = document.getElementById("volumeSlider");
   const aspectBtn = document.getElementById("aspectBtn");
   const stageFullscreenBtn = document.getElementById("stageFullscreenBtn");
+  const standbyStageBtn = document.getElementById("standbyStageBtn");
   const kickBtn = document.getElementById("kickBtn");
-  const filesCountBadge = document.getElementById("filesCountBadge");
-  const openFolderBtn = document.getElementById("openFolderBtn");
-  const uploadDirText = document.getElementById("uploadDirText");
-  const receivedFilesList = document.getElementById("receivedFilesList");
-  const stageFileToast = document.getElementById("stageFileToast");
+  const leaveViewerStageBtn = document.getElementById("leaveViewerStageBtn");
 
   let ws = null;
   let pingTimer = null;
@@ -45,16 +58,39 @@
   let isLocalClient = false;
   let localToken = "";
   let roomLocked = false;
-  let receivedFiles = [];
-  let toastTimer = null;
+  let allowRemoteViewers = false;
+  let remoteViewerCount = 0;
+  let remotePin = "";
+  let remoteConnected = false;
+  let remoteManualLeave = false;
+  let remoteKicked = false;
+  let remoteReconnectAttempts = 0;
+  let presenters = [];
 
   function localAdminHeaders(extra = {}) {
     return localToken ? { ...extra, "X-WallCast-Token": localToken } : extra;
   }
 
-  function updateLockButton() {
+  function updateRemoteViewersButton() {
+    if (!remoteViewersBtn) return;
+    if (allowRemoteViewers) {
+      remoteViewersBtn.textContent = `👁️ Penonton LAN: Aktif (${remoteViewerCount})`;
+      remoteViewersBtn.classList.add("btn-primary");
+    } else {
+      remoteViewersBtn.textContent = "👁️ Penonton LAN: Nonaktif";
+      remoteViewersBtn.classList.remove("btn-primary");
+    }
+  }
+
+  function updateLocalControlsVisibility() {
     lockRoomBtn.classList.toggle("hidden", !isLocalClient);
     rotatePinBtn.classList.toggle("hidden", !isLocalClient);
+    remoteViewersBtn.classList.toggle("hidden", !isLocalClient);
+    openControlBtn.classList.toggle("hidden", !isLocalClient);
+    standbyStageBtn.classList.toggle("hidden", !isLocalClient);
+    kickBtn.classList.toggle("hidden", !isLocalClient);
+    leaveViewerStageBtn.classList.toggle("hidden", isLocalClient);
+
     if (roomLocked) {
       lockRoomBtn.textContent = "🔓 Sesi Terkunci";
       lockRoomBtn.classList.add("btn-danger");
@@ -62,6 +98,81 @@
       lockRoomBtn.textContent = "🔒 Kunci Sesi";
       lockRoomBtn.classList.remove("btn-danger");
     }
+
+    updateRemoteViewersButton();
+  }
+
+  function showRemoteAlert(msg, kind = "info") {
+    remoteViewerAlert.textContent = msg;
+    remoteViewerAlert.className = `alert ${kind}`;
+    remoteViewerAlert.classList.remove("hidden");
+  }
+
+  function hideRemoteAlert() {
+    remoteViewerAlert.classList.add("hidden");
+  }
+
+  function setRemoteBadge(state, label) {
+    remoteWsDot.className = `dot ${state}`;
+    remoteWsStatusText.textContent = label;
+  }
+
+  function renderRemoteGate() {
+    if (isLocalClient) return;
+    remoteDisabledBox.classList.toggle("hidden", allowRemoteViewers || remoteConnected);
+    remotePinForm.classList.toggle("hidden", !allowRemoteViewers || remoteConnected);
+    remoteWaitingBox.classList.toggle("hidden", !remoteConnected);
+  }
+
+  function updateQueueSummary() {
+    const label = presenters.length === 0
+      ? "0 presenter di antrean"
+      : `${presenters.length} presenter siap di antrean`;
+    queueSummaryPill.textContent = label;
+    if (remoteQueueText) {
+      remoteQueueText.textContent = label;
+    }
+  }
+
+  function selectPresenter(presenterId) {
+    if (!isLocalClient || !ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: "select_presenter", presenter_id: presenterId }));
+  }
+
+  function kickPresenterById(presenterId) {
+    if (!isLocalClient || !ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: "kick_presenter", presenter_id: presenterId }));
+  }
+
+  function applyPresentersState(nextList, nextActiveId) {
+    const prevActiveId = activePresenterId;
+    presenters = Array.isArray(nextList) ? nextList : [];
+    activePresenterId = nextActiveId || null;
+
+    if (!activePresenterId) {
+      teardownStream();
+    } else {
+      const activeObj = presenters.find((p) => p.id === activePresenterId);
+      if (prevActiveId !== activePresenterId) {
+        if (pc) {
+          pc.ontrack = null;
+          pc.onicecandidate = null;
+          pc.onconnectionstatechange = null;
+          pc.close();
+          pc = null;
+        }
+        if (remoteVideo.srcObject) {
+          remoteVideo.srcObject.getTracks().forEach((t) => t.stop());
+          remoteVideo.srcObject = null;
+        }
+        stopStatsPolling();
+        enterStage(activeObj?.name || "Presenter");
+      } else if (activeObj) {
+        hudPresenterName.textContent = activeObj.name || "Presenter";
+      }
+    }
+
+    updateQueueSummary();
   }
 
   function showBanner(msg, kind = "info") {
@@ -85,174 +196,6 @@
     qrImage.src = `/api/qr?url=${encodeURIComponent(url)}`;
   }
 
-  function formatBytes(bytes) {
-    if (!Number.isFinite(bytes) || bytes < 1024) return `${bytes || 0} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-
-  function formatTime(ms) {
-    if (!ms) return "";
-    try {
-      return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    } catch {
-      return "";
-    }
-  }
-
-  function showStageToast(file) {
-    if (stageView.classList.contains("hidden")) return;
-    stageFileToast.textContent = `File baru dari ${file.sender}: ${file.saved_name} (${formatBytes(file.size)})`;
-    stageFileToast.classList.remove("hidden");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      stageFileToast.classList.add("hidden");
-    }, 5000);
-  }
-
-  function renderFilesList() {
-    filesCountBadge.textContent = `${receivedFiles.length} file`;
-    receivedFilesList.innerHTML = "";
-
-    if (receivedFiles.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "hint";
-      empty.textContent =
-        'Belum ada file dikirim. Peserta dapat mengirim PPTX, PDF, Word, Excel, gambar, atau video lewat menu "Kirim File".';
-      receivedFilesList.appendChild(empty);
-      return;
-    }
-
-    receivedFiles.forEach((file) => {
-      const item = document.createElement("div");
-      item.className = "file-item";
-
-      const meta = document.createElement("div");
-      meta.className = "file-meta";
-
-      const title = document.createElement("div");
-      title.className = "file-name";
-      title.textContent = file.saved_name || file.name;
-
-      const sub = document.createElement("div");
-      sub.className = "file-sub";
-      const timeStr = formatTime(file.uploaded_at_ms);
-      sub.textContent = `Dari: ${file.sender || "Peserta"} · ${formatBytes(file.size)}${timeStr ? ` · ${timeStr}` : ""}`;
-
-      meta.appendChild(title);
-      meta.appendChild(sub);
-
-      const actions = document.createElement("div");
-      actions.className = "file-actions";
-
-      if (isLocalClient && file.can_open) {
-        const openBtn = document.createElement("button");
-        openBtn.type = "button";
-        openBtn.className = "btn btn-primary btn-sm";
-        openBtn.textContent = "Buka File";
-        openBtn.addEventListener("click", async () => {
-          openBtn.disabled = true;
-          try {
-            const res = await fetch(`/api/files/${encodeURIComponent(file.id)}/open`, {
-              method: "POST",
-              headers: localAdminHeaders(),
-            });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              showBanner(err.error || "Gagal membuka file.", "error");
-            }
-          } catch {
-            showBanner("Tidak dapat menghubungi server untuk membuka file.", "error");
-          } finally {
-            openBtn.disabled = false;
-          }
-        });
-        actions.appendChild(openBtn);
-      }
-
-      if (isLocalClient && !file.can_open) {
-        const manualBadge = document.createElement("span");
-        manualBadge.className = "hint";
-        manualBadge.textContent = "Periksa manual di folder";
-        actions.appendChild(manualBadge);
-      }
-
-      if (isLocalClient) {
-        const dlLink = document.createElement("a");
-        dlLink.className = "btn btn-sm";
-        dlLink.style.textDecoration = "none";
-        dlLink.textContent = "Unduh";
-        dlLink.href = `/api/files/${encodeURIComponent(file.id)}/download`;
-        actions.appendChild(dlLink);
-      }
-
-      if (isLocalClient) {
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn btn-danger btn-sm";
-        delBtn.textContent = "Hapus";
-        delBtn.addEventListener("click", async () => {
-          delBtn.disabled = true;
-          try {
-            const res = await fetch(`/api/files/${encodeURIComponent(file.id)}`, {
-              method: "DELETE",
-              headers: localAdminHeaders(),
-            });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              showBanner(err.error || "Gagal menghapus file.", "error");
-            }
-          } catch {
-            showBanner("Tidak dapat menghubungi server untuk menghapus file.", "error");
-          } finally {
-            delBtn.disabled = false;
-          }
-        });
-        actions.appendChild(delBtn);
-      }
-
-      item.appendChild(meta);
-      item.appendChild(actions);
-      receivedFilesList.appendChild(item);
-    });
-  }
-
-  async function loadReceivedFiles() {
-    if (!isLocalClient) return;
-    try {
-      const res = await fetch("/api/files");
-      if (!res.ok) return;
-      const data = await res.json();
-      isLocalClient = Boolean(data.is_local);
-      openFolderBtn.classList.toggle("hidden", !isLocalClient);
-      if (data.upload_dir) {
-        uploadDirText.textContent = `Folder penyimpanan: ${data.upload_dir}`;
-      }
-      receivedFiles = Array.isArray(data.files) ? data.files : [];
-      renderFilesList();
-    } catch (err) {
-      console.warn("Failed to load received files:", err);
-    }
-  }
-
-  openFolderBtn.addEventListener("click", async () => {
-    openFolderBtn.disabled = true;
-    try {
-      const res = await fetch("/api/files/open-folder", {
-        method: "POST",
-        headers: localAdminHeaders(),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showBanner(err.error || "Gagal membuka folder.", "error");
-      }
-    } catch {
-      showBanner("Tidak dapat membuka folder penyimpanan.", "error");
-    } finally {
-      openFolderBtn.disabled = false;
-    }
-  });
-
   async function loadServerInfo() {
     try {
       const res = await fetch("/api/info");
@@ -261,30 +204,52 @@
       isLocalClient = Boolean(data.is_local);
       localToken = data.local_token || "";
       roomLocked = Boolean(data.locked);
-      updateLockButton();
-      openFolderBtn.classList.toggle("hidden", !isLocalClient);
+      allowRemoteViewers = Boolean(data.allow_remote_receivers);
+      remoteViewerCount = Number(data.remote_viewer_count) || 0;
+      updateLocalControlsVisibility();
       httpsPort = data.https_port || 8443;
-      const interfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
 
-      if (interfaces.length > 0) {
-        ifaceSelect.innerHTML = "";
-        interfaces.forEach((iface, idx) => {
-          const opt = document.createElement("option");
-          opt.value = iface.ip;
-          opt.textContent = `${iface.name} (${iface.ip})`;
-          if (idx === 0) opt.selected = true;
-          ifaceSelect.appendChild(opt);
-        });
-        if (interfaces.length > 1) {
-          ifaceSelect.classList.remove("hidden");
+      if (isLocalClient) {
+        standbyView.classList.remove("hidden");
+        remoteViewerGate.classList.add("hidden");
+        const interfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
+
+        if (interfaces.length > 0) {
+          ifaceSelect.innerHTML = "";
+          interfaces.forEach((iface, idx) => {
+            const opt = document.createElement("option");
+            opt.value = iface.ip;
+            opt.textContent = `${iface.name} (${iface.ip})`;
+            if (idx === 0) opt.selected = true;
+            ifaceSelect.appendChild(opt);
+          });
+          if (interfaces.length > 1) {
+            ifaceSelect.classList.remove("hidden");
+          }
+          updatePresenterUrl(interfaces[0].ip);
+        } else {
+          const host = window.location.hostname || "127.0.0.1";
+          updatePresenterUrl(host);
         }
-        updatePresenterUrl(interfaces[0].ip);
       } else {
-        const host = window.location.hostname || "127.0.0.1";
-        updatePresenterUrl(host);
+        standbyView.classList.add("hidden");
+        remoteViewerGate.classList.remove("hidden");
+        renderRemoteGate();
       }
     } catch (err) {
       console.error("Failed to fetch /api/info:", err);
+      const h = window.location.hostname;
+      if (h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]") {
+        isLocalClient = true;
+        standbyView.classList.remove("hidden");
+        remoteViewerGate.classList.add("hidden");
+      } else {
+        isLocalClient = false;
+        standbyView.classList.add("hidden");
+        remoteViewerGate.classList.remove("hidden");
+        showRemoteAlert("Gagal terhubung ke server WallCast. Periksa koneksi jaringan.", "error");
+        renderRemoteGate();
+      }
     }
   }
 
@@ -345,12 +310,98 @@
       }
       const data = await res.json();
       roomLocked = Boolean(data.locked);
-      updateLockButton();
+      updateLocalControlsVisibility();
     } catch {
       showBanner("Tidak dapat menghubungi server untuk mengunci sesi.", "error");
     } finally {
       lockRoomBtn.disabled = false;
     }
+  });
+
+  remoteViewersBtn.addEventListener("click", async () => {
+    remoteViewersBtn.disabled = true;
+    try {
+      const res = await fetch("/api/room/remote-viewers", {
+        method: "POST",
+        headers: localAdminHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ allowed: !allowRemoteViewers }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showBanner(err.error || "Gagal mengubah mode Penonton LAN.", "error");
+        return;
+      }
+      const data = await res.json();
+      allowRemoteViewers = Boolean(data.allowed);
+      remoteViewerCount = Number(data.count) || 0;
+      updateLocalControlsVisibility();
+    } catch {
+      showBanner("Tidak dapat menghubungi server untuk mengubah mode Penonton LAN.", "error");
+    } finally {
+      remoteViewersBtn.disabled = false;
+    }
+  });
+
+  function leaveRemoteViewer(bannerMsg = "", bannerKind = "info") {
+    remoteManualLeave = true;
+    remoteConnected = false;
+    clearTimeout(reconnectTimer);
+    clearInterval(pingTimer);
+    if (ws) {
+      ws.onclose = null;
+      ws.close();
+      ws = null;
+    }
+    teardownStream();
+    if (!isLocalClient) {
+      standbyView.classList.add("hidden");
+      remoteViewerGate.classList.remove("hidden");
+      setRemoteBadge("warn", "Siap");
+      if (bannerMsg) {
+        showRemoteAlert(bannerMsg, bannerKind);
+      } else {
+        hideRemoteAlert();
+      }
+      renderRemoteGate();
+    }
+  }
+
+  refreshViewerStatusBtn.addEventListener("click", async () => {
+    refreshViewerStatusBtn.disabled = true;
+    hideRemoteAlert();
+    await loadServerInfo();
+    refreshViewerStatusBtn.disabled = false;
+  });
+
+  joinViewerBtn.addEventListener("click", () => {
+    const pin = viewerPinInput.value.trim();
+    if (!pin) {
+      showRemoteAlert("Masukkan PIN 6 digit yang tampil di layar utama.", "error");
+      viewerPinInput.focus();
+      return;
+    }
+    hideRemoteAlert();
+    unlockAudio();
+    remotePin = pin;
+    remoteManualLeave = false;
+    remoteKicked = false;
+    remoteReconnectAttempts = 0;
+    joinViewerBtn.disabled = true;
+    connectWebSocket(remotePin);
+  });
+
+  viewerPinInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      joinViewerBtn.click();
+    }
+  });
+
+  leaveViewerWaitBtn.addEventListener("click", () => {
+    leaveRemoteViewer();
+  });
+
+  leaveViewerStageBtn.addEventListener("click", () => {
+    leaveRemoteViewer();
   });
 
   function unlockAudio() {
@@ -450,14 +501,26 @@
     }
   });
 
+  standbyStageBtn.addEventListener("click", () => {
+    selectPresenter(null);
+  });
+
   kickBtn.addEventListener("click", () => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "kick_presenter" }));
-    }
-    teardownStream();
+    kickPresenterById(activePresenterId);
   });
 
   document.addEventListener("keydown", (e) => {
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+    if (isLocalClient && e.key >= "1" && e.key <= "8") {
+      const idx = parseInt(e.key, 10) - 1;
+      if (presenters[idx]) {
+        selectPresenter(presenters[idx].id);
+        return;
+      }
+    }
+
     if (stageView.classList.contains("hidden")) return;
     if (e.key === "f" || e.key === "F") {
       stageFullscreenBtn.click();
@@ -471,14 +534,22 @@
     hudPresenterName.textContent = name || "Presenter";
     hudStats.textContent = "Menghubungkan video...";
     standbyView.classList.add("hidden");
+    remoteViewerGate.classList.add("hidden");
     stageView.classList.remove("hidden");
     showHudTemporarily();
   }
 
   function exitStage() {
     stageView.classList.add("hidden");
-    standbyView.classList.remove("hidden");
     audioUnlockBtn.classList.add("hidden");
+    if (isLocalClient) {
+      standbyView.classList.remove("hidden");
+      remoteViewerGate.classList.add("hidden");
+    } else {
+      standbyView.classList.add("hidden");
+      remoteViewerGate.classList.remove("hidden");
+      renderRemoteGate();
+    }
   }
 
   function stopStatsPolling() {
@@ -491,7 +562,7 @@
   function startStatsPolling() {
     stopStatsPolling();
     statsTimer = setInterval(async () => {
-      if (!pc) return;
+      if (!pc || hudBar.classList.contains("hud-hidden")) return;
       try {
         const stats = await pc.getStats();
         let width = remoteVideo.videoWidth || 0;
@@ -529,7 +600,7 @@
       } catch {
         // ignore stats read error
       }
-    }, 1000);
+    }, 3000);
   }
 
   function teardownStream() {
@@ -625,18 +696,42 @@
     }
   }
 
-  function connectWebSocket() {
+  function connectWebSocket(pinForRemote = null) {
     clearTimeout(reconnectTimer);
     clearInterval(pingTimer);
+    if (ws) {
+      ws.onclose = null;
+      ws.close();
+      ws = null;
+    }
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(`${proto}//${window.location.host}/ws`);
     ws = socket;
-    setWsBadge("warn", "Menghubungkan...");
+    if (isLocalClient) {
+      setWsBadge("warn", "Menghubungkan...");
+    } else {
+      setRemoteBadge("warn", "Menghubungkan...");
+    }
 
     socket.onopen = () => {
-      setWsBadge("online", "Siap Menerima");
-      socket.send(JSON.stringify({ type: "join_receiver" }));
+      if (isLocalClient) {
+        setWsBadge("online", "Siap Menerima");
+        socket.send(
+          JSON.stringify({
+            type: "join_receiver",
+            local_token: localToken || null,
+          })
+        );
+      } else {
+        setRemoteBadge("warn", "Memverifikasi PIN...");
+        socket.send(
+          JSON.stringify({
+            type: "join_receiver",
+            pin: pinForRemote || remotePin || "",
+          })
+        );
+      }
       pingTimer = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ type: "ping" }));
@@ -657,54 +752,92 @@
           peerId = msg.peer_id;
           isLocalClient = Boolean(msg.is_local);
           roomLocked = Boolean(msg.locked);
-          updateLockButton();
-          if (msg.pin) {
-            currentPin = msg.pin;
-            pinDisplay.textContent = msg.pin;
+          allowRemoteViewers = Boolean(msg.allow_remote_receivers);
+          remoteViewerCount = Number(msg.remote_viewer_count) || 0;
+          updateLocalControlsVisibility();
+          if (isLocalClient) {
+            if (msg.pin) {
+              currentPin = msg.pin;
+              pinDisplay.textContent = msg.pin;
+            } else {
+              pinDisplay.textContent = "------";
+            }
           } else {
-            pinDisplay.textContent = "------";
+            remoteConnected = true;
+            remoteReconnectAttempts = 0;
+            joinViewerBtn.disabled = false;
+            hideRemoteAlert();
+            setRemoteBadge("online", "Terhubung");
+            renderRemoteGate();
           }
-          loadReceivedFiles();
-          if (msg.active_presenter) {
-            enterStage(msg.active_presenter.name);
-          } else {
-            teardownStream();
+          applyPresentersState(msg.presenters || [], msg.active_presenter_id || null);
+          break;
+
+        case "presenters_updated":
+          applyPresentersState(msg.presenters || [], msg.active_presenter_id || null);
+          break;
+
+        case "remote_viewers_updated":
+          if (isLocalClient) {
+            allowRemoteViewers = Boolean(msg.allowed);
+            remoteViewerCount = Number(msg.count) || 0;
+            updateLocalControlsVisibility();
           }
           break;
 
         case "auth_error":
-          showBanner(msg.message || "Akses ditolak.", "error");
-          setWsBadge("error", "Akses Dibatasi");
+          if (isLocalClient) {
+            showBanner(msg.message || "Akses ditolak.", "error");
+            setWsBadge("error", "Akses Dibatasi");
+          } else {
+            remoteConnected = false;
+            remoteManualLeave = true;
+            joinViewerBtn.disabled = false;
+            setRemoteBadge("error", "Ditolak");
+            showRemoteAlert(msg.message || "PIN salah atau akses ditolak.", "error");
+            if (socket) {
+              socket.onclose = null;
+              socket.close();
+            }
+            ws = null;
+            renderRemoteGate();
+            viewerPinInput.focus();
+            viewerPinInput.select();
+          }
+          break;
+
+        case "kicked":
+          if (!isLocalClient) {
+            remoteKicked = true;
+            remoteConnected = false;
+            remotePin = "";
+            clearInterval(pingTimer);
+            clearTimeout(reconnectTimer);
+            if (socket) {
+              socket.onclose = null;
+              socket.close();
+            }
+            ws = null;
+            teardownStream();
+            setRemoteBadge("error", "Dimatikan");
+            showRemoteAlert(
+              msg.reason || "Mode Penonton LAN dimatikan oleh operator Command Center.",
+              "error"
+            );
+            await loadServerInfo();
+          }
           break;
 
         case "room_lock_updated":
           roomLocked = Boolean(msg.locked);
-          updateLockButton();
-          break;
-
-        case "file_received":
-          if (msg.file) {
-            receivedFiles = [
-              msg.file,
-              ...receivedFiles.filter((f) => f.id !== msg.file.id),
-            ];
-            renderFilesList();
-            showStageToast(msg.file);
-          }
-          break;
-
-        case "file_removed":
-          receivedFiles = receivedFiles.filter((f) => f.id !== msg.file_id);
-          renderFilesList();
+          updateLocalControlsVisibility();
           break;
 
         case "pin_updated":
-          currentPin = msg.pin;
-          pinDisplay.textContent = msg.pin;
-          break;
-
-        case "presenter_joined":
-          enterStage(msg.name);
+          if (isLocalClient) {
+            currentPin = msg.pin;
+            pinDisplay.textContent = msg.pin;
+          }
           break;
 
         case "presenter_left":
@@ -734,8 +867,32 @@
 
     socket.onclose = () => {
       clearInterval(pingTimer);
-      setWsBadge("error", "Terputus — menyambung ulang...");
-      reconnectTimer = setTimeout(connectWebSocket, 2000);
+      if (ws !== socket) return;
+      ws = null;
+
+      if (isLocalClient) {
+        setWsBadge("error", "Terputus — menyambung ulang...");
+        reconnectTimer = setTimeout(() => connectWebSocket(), 2000);
+        return;
+      }
+
+      if (remoteManualLeave || remoteKicked) {
+        joinViewerBtn.disabled = false;
+        return;
+      }
+
+      if (remoteConnected && remotePin && remoteReconnectAttempts < 5) {
+        remoteReconnectAttempts += 1;
+        setRemoteBadge("warn", `Menyambung ulang (${remoteReconnectAttempts}/5)...`);
+        reconnectTimer = setTimeout(() => connectWebSocket(remotePin), 3000);
+      } else {
+        remoteConnected = false;
+        joinViewerBtn.disabled = false;
+        teardownStream();
+        setRemoteBadge("error", "Terputus");
+        showRemoteAlert("Koneksi ke server terputus.", "error");
+        renderRemoteGate();
+      }
     };
 
     socket.onerror = () => {
@@ -743,6 +900,10 @@
     };
   }
 
-  loadServerInfo();
-  connectWebSocket();
+  (async () => {
+    await loadServerInfo();
+    if (isLocalClient) {
+      connectWebSocket();
+    }
+  })();
 })();

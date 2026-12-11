@@ -7,8 +7,8 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <!-- Standby View -->
-  <div id="standbyView" class="page-shell">
+  <!-- Standby View (Clean Big Screen Display) -->
+  <div id="standbyView" class="page-shell hidden">
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark">W</div>
@@ -17,9 +17,12 @@
           <p>Command Center &amp; Ruang Presentasi Lokal (Tanpa Batas Waktu)</p>
         </div>
       </div>
-      <div class="badge" id="wsBadge">
-        <span class="dot warn" id="wsDot"></span>
-        <span id="wsStatusText">Menghubungkan...</span>
+      <div class="row">
+        <span id="queueSummaryPill" class="slide-counter">0 presenter di antrean</span>
+        <div class="badge" id="wsBadge">
+          <span class="dot warn" id="wsDot"></span>
+          <span id="wsStatusText">Menghubungkan...</span>
+        </div>
       </div>
     </header>
 
@@ -31,7 +34,7 @@
 
         <div class="url-box">
           <div class="row-between">
-            <span class="hint">Buka alamat ini di laptop presenter (Chrome / Edge / Safari):</span>
+            <span class="hint">Buka alamat ini di laptop atau HP presenter:</span>
             <select id="ifaceSelect" class="select hidden" style="width: auto; padding: 6px 12px; font-size: 0.85rem;"></select>
           </div>
           <div id="presenterUrl" class="url-value">Memuat alamat LAN...</div>
@@ -48,6 +51,7 @@
           <div class="row">
             <button id="rotatePinBtn" class="btn hidden" type="button">🔄 Ganti PIN</button>
             <button id="lockRoomBtn" class="btn hidden" type="button">🔒 Kunci Sesi</button>
+            <button id="remoteViewersBtn" class="btn hidden" type="button">👁️ Penonton LAN: Nonaktif</button>
           </div>
         </div>
 
@@ -55,6 +59,9 @@
           <button id="readyFullscreenBtn" class="btn btn-primary btn-lg" type="button">
             ⛶ Layar Penuh &amp; Aktifkan Audio
           </button>
+          <a id="openControlBtn" class="btn btn-lg hidden" href="/control" target="_blank" style="text-decoration: none;">
+            🎛️ Buka Panel Operator
+          </a>
         </div>
       </section>
 
@@ -64,9 +71,9 @@
           <img id="qrImage" alt="QR Code Alamat Presenter" src="">
         </div>
         <ol class="steps">
-          <li>Pastikan laptop peserta terhubung ke Wi-Fi / LAN yang sama.</li>
-          <li>Scan QR di atas atau ketik alamat HTTPS pada browser laptop peserta.</li>
-          <li>Masukkan <strong>PIN</strong> di sebelah kiri, centang audio jika perlu, lalu klik <strong>Mulai Share Screen</strong>.</li>
+          <li>Pastikan perangkat peserta terhubung ke Wi-Fi / LAN yang sama.</li>
+          <li>Scan QR di atas atau ketik alamat HTTPS pada browser laptop/HP peserta.</li>
+          <li>Masukkan <strong>PIN 6 digit</strong> di sebelah kiri untuk mulai presentasi atau mengirim file.</li>
         </ol>
         <div class="note-box">
           <strong>Catatan Browser (1 kali saja):</strong> Jika muncul peringatan sertifikat lokal, klik
@@ -75,22 +82,69 @@
       </aside>
     </main>
 
-    <section id="filesCard" class="card">
-      <div class="row-between">
-        <div class="row">
-          <h2 class="card-title" style="margin: 0;">File Masuk dari Peserta</h2>
-          <span id="filesCountBadge" class="slide-counter">0 file</span>
+    <div class="footer-link">
+      Ingin membagikan layar dari PC ini? <a href="/">Buka Mode Presenter</a>
+    </div>
+  </div>
+
+  <!-- Remote LAN Viewer Gate (Read-Only for phones/tablets/laptops) -->
+  <div id="remoteViewerGate" class="page-shell presenter-shell hidden">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">W</div>
+        <div>
+          <h1>WallCast — Mode Penonton</h1>
+          <p>Tonton layar utama secara langsung dari perangkat Anda (read-only)</p>
         </div>
-        <button id="openFolderBtn" class="btn btn-sm hidden" type="button">Buka Folder</button>
       </div>
-      <div id="uploadDirText" class="hint">Folder penyimpanan: -</div>
-      <div id="receivedFilesList" class="file-list">
-        <div class="hint">Belum ada file dikirim. Peserta dapat mengirim PPTX, PDF, Word, Excel, gambar, atau video lewat menu "Kirim File".</div>
+      <div class="badge">
+        <span class="dot warn" id="remoteWsDot"></span>
+        <span id="remoteWsStatusText">Siap</span>
+      </div>
+    </header>
+
+    <div id="remoteViewerAlert" class="alert info hidden"></div>
+
+    <section class="card">
+      <div id="remoteDisabledBox" class="hidden" style="display: flex; flex-direction: column; gap: 14px;">
+        <h2 class="card-title">Mode Penonton LAN Nonaktif</h2>
+        <p class="hint" style="font-size: 0.94rem; color: #cbd5e1; margin: 0;">
+          Mode Penonton LAN sedang dimatikan oleh operator Command Center. Minta operator mengaktifkan
+          <strong>Penonton LAN</strong> di Panel Operator atau Layar Utama, lalu klik Muat Ulang.
+        </p>
+        <div class="row">
+          <button id="refreshViewerStatusBtn" class="btn btn-primary" type="button">🔄 Muat Ulang Status</button>
+        </div>
+      </div>
+
+      <div id="remotePinForm" class="hidden" style="display: flex; flex-direction: column; gap: 16px;">
+        <h2 class="card-title">Gabung Sebagai Penonton</h2>
+        <div class="field">
+          <label for="viewerPinInput">PIN Akses 6 Digit (lihat di layar utama)</label>
+          <input id="viewerPinInput" class="input pin-input" type="text" inputmode="numeric" maxlength="8" placeholder="000000" autocomplete="off">
+        </div>
+        <button id="joinViewerBtn" class="btn btn-primary btn-lg" type="button">📺 Tonton Layar Utama</button>
+        <div class="hint">
+          Mode baca-saja (read-only). Jika ingin memantau sambil berbagi kamera atau slide di laptop/HP, buka halaman ini di tab terpisah.
+        </div>
+      </div>
+
+      <div id="remoteWaitingBox" class="hidden" style="display: flex; flex-direction: column; gap: 14px;">
+        <h2 class="card-title">Terhubung ke Layar Utama</h2>
+        <p class="hint" style="font-size: 0.96rem; color: #cbd5e1; margin: 0;">
+          Menunggu presenter mulai menampilkan layar...
+        </p>
+        <div class="row">
+          <span id="remoteQueueText" class="slide-counter">0 presenter di antrean</span>
+        </div>
+        <div class="row">
+          <button id="leaveViewerWaitBtn" class="btn btn-danger" type="button">⏹ Keluar Mode Penonton</button>
+        </div>
       </div>
     </section>
 
     <div class="footer-link">
-      Ingin membagikan layar dari PC ini? <a href="/">Buka Mode Presenter</a>
+      Ingin berbagi layar, kamera, atau kirim file? <a href="/">Buka Mode Presenter</a>
     </div>
   </div>
 
@@ -102,20 +156,22 @@
       🔊 Klik untuk Aktifkan Suara
     </button>
 
-    <div id="stageFileToast" class="toast hidden"></div>
-
     <div id="hudBar" class="hud">
-      <div class="hud-meta">
-        <span class="dot online"></span>
-        <strong id="hudPresenterName">Presenter</strong>
-        <span id="hudStats" class="hud-stats">Menunggu stream...</span>
-      </div>
-      <div class="hud-controls">
-        <button id="muteBtn" class="btn" type="button" title="Bisukan / Suarakan (M)">🔊 Suara</button>
-        <input id="volumeSlider" class="volume-slider" type="range" min="0" max="1" step="0.05" value="1" title="Volume">
-        <button id="aspectBtn" class="btn" type="button">↔️ Fit</button>
-        <button id="stageFullscreenBtn" class="btn" type="button" title="Layar Penuh (F)">⛶ Fullscreen</button>
-        <button id="kickBtn" class="btn btn-danger" type="button">⏹ Putuskan</button>
+      <div class="hud-main-row">
+        <div class="hud-meta">
+          <span class="dot online"></span>
+          <strong id="hudPresenterName">Presenter</strong>
+          <span id="hudStats" class="hud-stats">Menunggu stream...</span>
+        </div>
+        <div class="hud-controls">
+          <button id="muteBtn" class="btn" type="button" title="Bisukan / Suarakan (M)">🔊 Suara</button>
+          <input id="volumeSlider" class="volume-slider" type="range" min="0" max="1" step="0.05" value="1" title="Volume">
+          <button id="aspectBtn" class="btn" type="button">↔️ Fit</button>
+          <button id="stageFullscreenBtn" class="btn" type="button" title="Layar Penuh (F)">⛶ Fullscreen</button>
+          <button id="standbyStageBtn" class="btn hidden" type="button" title="Kembali ke layar standby tanpa memutus presenter">⏸️ Standby</button>
+          <button id="kickBtn" class="btn btn-danger hidden" type="button">⏹ Putuskan</button>
+          <button id="leaveViewerStageBtn" class="btn btn-danger hidden" type="button">⏹ Keluar</button>
+        </div>
       </div>
     </div>
   </div>

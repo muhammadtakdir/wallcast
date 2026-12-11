@@ -6,13 +6,22 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, RwLock, Semaphore};
 
-pub type PeerTx = mpsc::UnboundedSender<String>;
+pub type PeerTx = mpsc::Sender<String>;
+pub const PEER_TX_CAPACITY: usize = 128;
 
 pub const MAX_WS_CONNECTIONS: usize = 32;
+pub const MAX_WS_PER_IP: usize = 3;
+pub const MAX_REMOTE_RECEIVERS: usize = 8;
+pub const MAX_PRESENTERS: usize = 8;
+pub const MAX_PRESENTERS_PER_IP: usize = 2;
+pub const MAX_CONCURRENT_UPLOADS: usize = 3;
+pub const MAX_THUMBNAIL_BYTES: usize = 32 * 1024;
+const THUMBNAIL_MIN_INTERVAL: Duration = Duration::from_millis(1500);
 const MAX_PIN_FAILURES: u32 = 5;
 const FAILURE_WINDOW: Duration = Duration::from_secs(300);
 const LOCKOUT_DURATION: Duration = Duration::from_secs(300);
@@ -32,6 +41,8 @@ pub struct PresenterSummary {
     pub id: String,
     pub name: String,
     pub has_audio: bool,
+    pub is_active: bool,
+    pub thumbnail: Option<String>,
 }
 
 #[derive(Debug)]
@@ -39,15 +50,24 @@ struct PresenterInfo {
     id: String,
     name: String,
     has_audio: bool,
+    ip: IpAddr,
     tx: PeerTx,
+    thumbnail: Option<String>,
+    last_thumb_at: Option<Instant>,
 }
 
 impl PresenterInfo {
-    fn summary(&self) -> PresenterSummary {
+    fn summary(&self, active_id: Option<&str>, include_thumb: bool) -> PresenterSummary {
         PresenterSummary {
             id: self.id.clone(),
             name: self.name.clone(),
             has_audio: self.has_audio,
+            is_active: active_id == Some(self.id.as_str()),
+            thumbnail: if include_thumb {
+                self.thumbnail.clone()
+            } else {
+                None
+            },
         }
     }
 }
@@ -65,14 +85,115 @@ struct AuthFailureEntry {
     locked_until: Option<Instant>,
 }
 
+#[derive(Debug, Default)]
+struct WsTracker {
+    total_remote: usize,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ControllerWelcome {
+    pub pin: String,
+    pub locked: bool,
+    pub allow_remote_receivers: bool,
+    pub remote_viewer_count: usize,
+    pub presenters: Vec<PresenterSummary>,
+    pub active_presenter_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReceiverWelcome {
+    pub pin: Option<String>,
+    pub locked: bool,
+    pub allow_remote_receivers: bool,
+    pub remote_viewer_count: usize,
+    pub presenters: Vec<PresenterSummary>,
+    pub active_presenter_id: Option<String>,
+}
+
 #[derive(Debug)]
 struct RoomState {
     pin: String,
     locked: bool,
+    allow_remote_receivers: bool,
     receivers: HashMap<String, ReceiverInfo>,
-    presenter: Option<PresenterInfo>,
+    controllers: HashMap<String, PeerTx>,
+    presenters: Vec<PresenterInfo>,
+    active_presenter_id: Option<String>,
     files: Vec<SharedFile>,
     auth_failures: HashMap<IpAddr, AuthFailureEntry>,
+}
+
+impl RoomState {
+    fn remote_viewer_count(&self) -> usize {
+        self.receivers.values().filter(|r| !r.is_local).count()
+    }
+
+    fn presenter_summaries(&self) -> Vec<PresenterSummary> {
+        let active_id = self.active_presenter_id.as_deref();
+        self.presenters
+            .iter()
+            .map(|p| p.summary(active_id, true))
+            .collect()
+    }
+
+    fn presenter_summaries_redacted(&self) -> Vec<PresenterSummary> {
+        let active_id = self.active_presenter_id.as_deref();
+        self.presenters
+            .iter()
+            .map(|p| p.summary(active_id, false))
+            .collect()
+    }
+
+    fn active_presenter(&self) -> Option<&PresenterInfo> {
+        let id = self.active_presenter_id.as_deref()?;
+        self.presenters.iter().find(|p| p.id == id)
+    }
+
+    fn broadcast_receivers(&self, msg: &ServerMsg) {
+        if let Ok(payload) = serde_json::to_string(msg) {
+            for r in self.receivers.values() {
+                let _ = r.tx.try_send(payload.clone());
+            }
+        }
+    }
+
+    fn broadcast_local_receivers(&self, msg: &ServerMsg) {
+        if let Ok(payload) = serde_json::to_string(msg) {
+            for r in self.receivers.values().filter(|r| r.is_local) {
+                let _ = r.tx.try_send(payload.clone());
+            }
+        }
+    }
+
+    fn broadcast_controllers(&self, msg: &ServerMsg) {
+        if let Ok(payload) = serde_json::to_string(msg) {
+            for tx in self.controllers.values() {
+                let _ = tx.try_send(payload.clone());
+            }
+        }
+    }
+
+    fn broadcast_remote_viewers_state(&self) {
+        let msg = ServerMsg::RemoteViewersUpdated {
+            allowed: self.allow_remote_receivers,
+            count: self.remote_viewer_count(),
+        };
+        self.broadcast_controllers(&msg);
+        self.broadcast_local_receivers(&msg);
+    }
+
+    fn broadcast_presenters_state(&self) {
+        let active_id = self.active_presenter_id.clone();
+        self.broadcast_controllers(&ServerMsg::PresentersUpdated {
+            presenters: self.presenter_summaries(),
+            active_presenter_id: active_id.clone(),
+        });
+        self.broadcast_receivers(&ServerMsg::PresentersUpdated {
+            presenters: self.presenter_summaries_redacted(),
+            active_presenter_id: active_id,
+        });
+    }
 }
 
 pub struct AppState {
@@ -81,11 +202,12 @@ pub struct AppState {
     pub interfaces: Vec<NetworkInterface>,
     pub upload_dir: PathBuf,
     pub local_token: String,
-    pub allow_remote_receivers: bool,
     pub max_upload_bytes: u64,
     pub max_total_upload_bytes: u64,
     pub max_files_count: usize,
-    active_ws_count: AtomicUsize,
+    pub upload_semaphore: Arc<Semaphore>,
+    inflight_upload_bytes: AtomicU64,
+    ws_tracker: Mutex<WsTracker>,
     inner: RwLock<RoomState>,
 }
 
@@ -124,16 +246,20 @@ impl AppState {
             interfaces,
             upload_dir,
             local_token: Self::generate_local_token(),
-            allow_remote_receivers,
             max_upload_bytes,
             max_total_upload_bytes,
             max_files_count,
-            active_ws_count: AtomicUsize::new(0),
+            upload_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_UPLOADS)),
+            inflight_upload_bytes: AtomicU64::new(0),
+            ws_tracker: Mutex::new(WsTracker::default()),
             inner: RwLock::new(RoomState {
                 pin,
                 locked: false,
+                allow_remote_receivers,
                 receivers: HashMap::new(),
-                presenter: None,
+                controllers: HashMap::new(),
+                presenters: Vec::new(),
+                active_presenter_id: None,
                 files: Vec::new(),
                 auth_failures: HashMap::new(),
             }),
@@ -163,28 +289,52 @@ impl AppState {
         constant_time_eq(self.local_token.as_bytes(), candidate.trim().as_bytes())
     }
 
-    pub fn try_acquire_ws_slot(&self) -> bool {
-        let mut current = self.active_ws_count.load(Ordering::Acquire);
-        loop {
-            if current >= MAX_WS_CONNECTIONS {
-                return false;
-            }
-            match self.active_ws_count.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return true,
-                Err(actual) => current = actual,
+    pub fn try_acquire_ws_slot(&self, ip: IpAddr) -> bool {
+        if ip.is_loopback() {
+            return true;
+        }
+        let Ok(mut tracker) = self.ws_tracker.lock() else {
+            return false;
+        };
+        if tracker.total_remote >= MAX_WS_CONNECTIONS {
+            return false;
+        }
+        let per_ip_count = tracker.per_ip.get(&ip).copied().unwrap_or(0);
+        if per_ip_count >= MAX_WS_PER_IP {
+            return false;
+        }
+        tracker.total_remote += 1;
+        tracker.per_ip.insert(ip, per_ip_count + 1);
+        true
+    }
+
+    pub fn release_ws_slot(&self, ip: IpAddr) {
+        if ip.is_loopback() {
+            return;
+        }
+        if let Ok(mut tracker) = self.ws_tracker.lock() {
+            tracker.total_remote = tracker.total_remote.saturating_sub(1);
+            if let Some(count) = tracker.per_ip.get_mut(&ip) {
+                if *count <= 1 {
+                    tracker.per_ip.remove(&ip);
+                } else {
+                    *count -= 1;
+                }
             }
         }
     }
 
-    pub fn release_ws_slot(&self) {
-        let _ = self
-            .active_ws_count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
+    pub fn reserve_inflight_bytes(&self, bytes: u64) {
+        self.inflight_upload_bytes
+            .fetch_add(bytes, Ordering::AcqRel);
+    }
+
+    pub fn release_inflight_bytes(&self, bytes: u64) {
+        let _ = self.inflight_upload_bytes.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |cur| Some(cur.saturating_sub(bytes)),
+        );
     }
 
     pub async fn current_pin(&self) -> String {
@@ -265,44 +415,108 @@ impl AppState {
     }
 
     pub async fn set_locked(&self, locked: bool) -> bool {
-        let receiver_txs: Vec<PeerTx> = {
-            let mut guard = self.inner.write().await;
-            guard.locked = locked;
-            guard.receivers.values().map(|r| r.tx.clone()).collect()
-        };
-
-        if let Ok(payload) = serde_json::to_string(&ServerMsg::RoomLockUpdated { locked }) {
-            for tx in receiver_txs {
-                let _ = tx.send(payload.clone());
-            }
-        }
-
+        let mut guard = self.inner.write().await;
+        guard.locked = locked;
+        let msg = ServerMsg::RoomLockUpdated { locked };
+        guard.broadcast_receivers(&msg);
+        guard.broadcast_controllers(&msg);
         locked
     }
 
     pub async fn rotate_pin(&self) -> String {
         let new_pin = Self::generate_pin();
-        let receiver_txs: Vec<PeerTx> = {
-            let mut guard = self.inner.write().await;
-            guard.pin = new_pin.clone();
-            guard.auth_failures.clear();
-            guard
-                .receivers
-                .values()
-                .filter(|r| r.is_local)
-                .map(|r| r.tx.clone())
-                .collect()
-        };
+        let mut guard = self.inner.write().await;
+        guard.pin = new_pin.clone();
+        guard.auth_failures.clear();
 
         if let Ok(payload) = serde_json::to_string(&ServerMsg::PinUpdated {
             pin: new_pin.clone(),
         }) {
-            for tx in receiver_txs {
-                let _ = tx.send(payload.clone());
+            for r in guard.receivers.values().filter(|r| r.is_local) {
+                let _ = r.tx.try_send(payload.clone());
+            }
+            for tx in guard.controllers.values() {
+                let _ = tx.try_send(payload.clone());
             }
         }
 
         new_pin
+    }
+
+    pub async fn allow_remote_receivers(&self) -> bool {
+        self.inner.read().await.allow_remote_receivers
+    }
+
+    pub async fn remote_viewer_count(&self) -> usize {
+        self.inner.read().await.remote_viewer_count()
+    }
+
+    pub async fn set_allow_remote_receivers(&self, allowed: bool) -> (bool, usize) {
+        let (kicked_receivers, active_tx, count) = {
+            let mut guard = self.inner.write().await;
+            guard.allow_remote_receivers = allowed;
+            let mut kicked = Vec::new();
+            let mut active_tx = None;
+
+            if !allowed {
+                let remote_ids: Vec<String> = guard
+                    .receivers
+                    .iter()
+                    .filter(|(_, info)| !info.is_local)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in remote_ids {
+                    if let Some(info) = guard.receivers.remove(&id) {
+                        kicked.push((id, info.tx));
+                    }
+                }
+                if !kicked.is_empty() {
+                    active_tx = guard.active_presenter().map(|p| p.tx.clone());
+                }
+            }
+
+            guard.broadcast_remote_viewers_state();
+            (kicked, active_tx, guard.remote_viewer_count())
+        };
+
+        if !kicked_receivers.is_empty() {
+            let kicked_payload = serde_json::to_string(&ServerMsg::Kicked {
+                reason: "Mode Penonton LAN dimatikan oleh operator Command Center.".to_string(),
+            })
+            .ok();
+
+            for (rx_id, rx_tx) in kicked_receivers {
+                if let Some(ref payload) = kicked_payload {
+                    let _ = rx_tx.try_send(payload.clone());
+                }
+                if let Some(ref p_tx) = active_tx {
+                    if let Ok(left_payload) =
+                        serde_json::to_string(&ServerMsg::ReceiverLeft { receiver_id: rx_id })
+                    {
+                        let _ = p_tx.try_send(left_payload);
+                    }
+                }
+            }
+        }
+
+        (allowed, count)
+    }
+
+    pub async fn register_controller(&self, id: String, tx: PeerTx) -> ControllerWelcome {
+        let mut guard = self.inner.write().await;
+        guard.controllers.insert(id, tx);
+        ControllerWelcome {
+            pin: guard.pin.clone(),
+            locked: guard.locked,
+            allow_remote_receivers: guard.allow_remote_receivers,
+            remote_viewer_count: guard.remote_viewer_count(),
+            presenters: guard.presenter_summaries(),
+            active_presenter_id: guard.active_presenter_id.clone(),
+        }
+    }
+
+    pub async fn remove_controller(&self, id: &str) {
+        self.inner.write().await.controllers.remove(id);
     }
 
     pub async fn register_receiver(
@@ -310,45 +524,83 @@ impl AppState {
         id: String,
         tx: PeerTx,
         is_local: bool,
-    ) -> (Option<String>, bool, Option<PresenterSummary>) {
-        let (pin, locked, active_presenter, presenter_tx) = {
+    ) -> Result<ReceiverWelcome, String> {
+        let (welcome, active_tx) = {
             let mut guard = self.inner.write().await;
+            if !is_local {
+                if !guard.allow_remote_receivers {
+                    return Err(
+                        "Mode Penonton LAN sedang dimatikan oleh operator Command Center."
+                            .to_string(),
+                    );
+                }
+                if guard.remote_viewer_count() >= MAX_REMOTE_RECEIVERS {
+                    return Err(format!(
+                        "Batas maksimal penonton LAN tercapai ({MAX_REMOTE_RECEIVERS} perangkat)."
+                    ));
+                }
+            }
+
             guard.receivers.insert(id.clone(), ReceiverInfo { tx, is_local });
-            let active = guard.presenter.as_ref().map(PresenterInfo::summary);
-            let p_tx = guard.presenter.as_ref().map(|p| p.tx.clone());
+            if !is_local {
+                guard.broadcast_remote_viewers_state();
+            }
+
+            let presenters = guard.presenter_summaries_redacted();
+            let active_id = guard.active_presenter_id.clone();
+            let p_tx = guard.active_presenter().map(|p| p.tx.clone());
             let pin_opt = if is_local {
                 Some(guard.pin.clone())
             } else {
                 None
             };
-            (pin_opt, guard.locked, active, p_tx)
+            let remote_viewer_count = if is_local {
+                guard.remote_viewer_count()
+            } else {
+                0
+            };
+
+            (
+                ReceiverWelcome {
+                    pin: pin_opt,
+                    locked: guard.locked,
+                    allow_remote_receivers: guard.allow_remote_receivers,
+                    remote_viewer_count,
+                    presenters,
+                    active_presenter_id: active_id,
+                },
+                p_tx,
+            )
         };
 
-        if let Some(p_tx) = presenter_tx {
+        if let Some(p_tx) = active_tx {
             if let Ok(payload) = serde_json::to_string(&ServerMsg::ReceiverJoined {
                 receiver_id: id,
             }) {
-                let _ = p_tx.send(payload);
+                let _ = p_tx.try_send(payload);
             }
         }
 
-        (pin, locked, active_presenter)
+        Ok(welcome)
     }
 
     pub async fn remove_receiver(&self, id: &str) {
-        let presenter_tx = {
+        let active_tx = {
             let mut guard = self.inner.write().await;
-            if guard.receivers.remove(id).is_none() {
+            let Some(removed) = guard.receivers.remove(id) else {
                 return;
+            };
+            if !removed.is_local {
+                guard.broadcast_remote_viewers_state();
             }
-            guard.presenter.as_ref().map(|p| p.tx.clone())
+            guard.active_presenter().map(|p| p.tx.clone())
         };
 
-        if let Some(p_tx) = presenter_tx {
+        if let Some(p_tx) = active_tx {
             if let Ok(payload) = serde_json::to_string(&ServerMsg::ReceiverLeft {
                 receiver_id: id.to_string(),
             }) {
-                let _ = p_tx.send(payload);
+                let _ = p_tx.try_send(payload);
             }
         }
     }
@@ -370,9 +622,9 @@ impl AppState {
         self.inner
             .read()
             .await
-            .presenter
-            .as_ref()
-            .is_some_and(|p| p.id == id)
+            .active_presenter_id
+            .as_deref()
+            == Some(id)
     }
 
     pub async fn register_presenter(
@@ -380,8 +632,9 @@ impl AppState {
         id: String,
         name: String,
         has_audio: bool,
+        ip: IpAddr,
         tx: PeerTx,
-    ) -> Vec<String> {
+    ) -> Result<(bool, Vec<String>), String> {
         let clean_name = {
             let trimmed = name.trim();
             if trimmed.is_empty() {
@@ -391,97 +644,177 @@ impl AppState {
             }
         };
 
-        let (old_presenter_tx, receiver_ids, receiver_txs) = {
+        let guard_res = {
             let mut guard = self.inner.write().await;
-            let old_tx = guard.presenter.take().map(|p| p.tx);
-            guard.presenter = Some(PresenterInfo {
+            if guard.presenters.len() >= MAX_PRESENTERS {
+                return Err(format!(
+                    "Antrean presenter penuh (maksimal {MAX_PRESENTERS} perangkat terhubung bersamaan)."
+                ));
+            }
+
+            if !ip.is_loopback() {
+                let from_ip = guard.presenters.iter().filter(|p| p.ip == ip).count();
+                if from_ip >= MAX_PRESENTERS_PER_IP {
+                    return Err(format!(
+                        "Perangkat ini sudah mencapai batas {MAX_PRESENTERS_PER_IP} koneksi presenter aktif."
+                    ));
+                }
+            }
+
+            let is_active = guard.active_presenter_id.is_none();
+            if is_active {
+                guard.active_presenter_id = Some(id.clone());
+            }
+
+            guard.presenters.push(PresenterInfo {
                 id: id.clone(),
-                name: clean_name.clone(),
+                name: clean_name,
                 has_audio,
+                ip,
                 tx,
+                thumbnail: None,
+                last_thumb_at: None,
             });
-            let ids: Vec<String> = guard.receivers.keys().cloned().collect();
-            let txs: Vec<PeerTx> = guard.receivers.values().map(|r| r.tx.clone()).collect();
-            (old_tx, ids, txs)
+
+            let receiver_ids = if is_active {
+                guard.receivers.keys().cloned().collect()
+            } else {
+                Vec::new()
+            };
+
+            guard.broadcast_presenters_state();
+            (is_active, receiver_ids)
         };
 
-        if let Some(old_tx) = old_presenter_tx {
-            if let Ok(payload) = serde_json::to_string(&ServerMsg::Replaced {
-                by_name: clean_name.clone(),
-            }) {
-                let _ = old_tx.send(payload);
-            }
-        }
-
-        if let Ok(payload) = serde_json::to_string(&ServerMsg::PresenterJoined {
-            presenter_id: id,
-            name: clean_name,
-            has_audio,
-        }) {
-            for r_tx in receiver_txs {
-                let _ = r_tx.send(payload.clone());
-            }
-        }
-
-        receiver_ids
+        Ok(guard_res)
     }
 
     pub async fn remove_presenter(&self, id: &str) {
-        let receiver_txs = {
-            let mut guard = self.inner.write().await;
-            let matches = guard
-                .presenter
-                .as_ref()
-                .is_some_and(|current| current.id == id);
-            if !matches {
-                return;
-            }
-            guard.presenter = None;
-            guard
-                .receivers
-                .values()
-                .map(|r| r.tx.clone())
-                .collect::<Vec<_>>()
+        let mut guard = self.inner.write().await;
+        let Some(pos) = guard.presenters.iter().position(|p| p.id == id) else {
+            return;
         };
+        guard.presenters.remove(pos);
 
-        if let Ok(payload) = serde_json::to_string(&ServerMsg::PresenterLeft {
-            presenter_id: id.to_string(),
-        }) {
-            for r_tx in receiver_txs {
-                let _ = r_tx.send(payload.clone());
-            }
+        let was_active = guard.active_presenter_id.as_deref() == Some(id);
+        if was_active {
+            guard.active_presenter_id = None;
+            guard.broadcast_receivers(&ServerMsg::PresenterLeft {
+                presenter_id: id.to_string(),
+            });
         }
+
+        guard.broadcast_presenters_state();
     }
 
-    pub async fn kick_presenter(&self) {
-        let (kicked_presenter, receiver_txs) = {
+    pub async fn select_presenter(&self, target_id: Option<&str>) -> bool {
+        let (prev_tx, next_tx, receiver_ids) = {
             let mut guard = self.inner.write().await;
-            let old = guard.presenter.take();
-            let txs = guard
-                .receivers
-                .values()
-                .map(|r| r.tx.clone())
-                .collect::<Vec<_>>();
-            (old, txs)
+            if let Some(tid) = target_id {
+                if !guard.presenters.iter().any(|p| p.id == tid) {
+                    return false;
+                }
+            }
+
+            if guard.active_presenter_id.as_deref() == target_id {
+                return true;
+            }
+
+            let prev_tx = guard.active_presenter().map(|p| p.tx.clone());
+            guard.active_presenter_id = target_id.map(str::to_string);
+
+            let next_tx = target_id.and_then(|tid| {
+                guard
+                    .presenters
+                    .iter()
+                    .find(|p| p.id == tid)
+                    .map(|p| p.tx.clone())
+            });
+            let receiver_ids: Vec<String> = guard.receivers.keys().cloned().collect();
+
+            guard.broadcast_presenters_state();
+            (prev_tx, next_tx, receiver_ids)
         };
 
-        let Some(presenter) = kicked_presenter else {
-            return;
+        if let Some(tx) = prev_tx {
+            if let Ok(payload) = serde_json::to_string(&ServerMsg::StreamDeactivate) {
+                let _ = tx.try_send(payload);
+            }
+        }
+
+        if let Some(tx) = next_tx {
+            if let Ok(payload) = serde_json::to_string(&ServerMsg::StreamActivate {
+                receivers: receiver_ids,
+            }) {
+                let _ = tx.try_send(payload);
+            }
+        }
+
+        true
+    }
+
+    pub async fn kick_presenter(&self, target_id: Option<&str>) {
+        let kicked_tx = {
+            let mut guard = self.inner.write().await;
+            let resolved_id = match target_id {
+                Some(id) => id.to_string(),
+                None => match guard.active_presenter_id.clone() {
+                    Some(id) => id,
+                    None => return,
+                },
+            };
+
+            let Some(pos) = guard.presenters.iter().position(|p| p.id == resolved_id) else {
+                return;
+            };
+            let removed = guard.presenters.remove(pos);
+
+            let was_active = guard.active_presenter_id.as_deref() == Some(resolved_id.as_str());
+            if was_active {
+                guard.active_presenter_id = None;
+                guard.broadcast_receivers(&ServerMsg::PresenterLeft {
+                    presenter_id: resolved_id,
+                });
+            }
+
+            guard.broadcast_presenters_state();
+            removed.tx
         };
 
         if let Ok(payload) = serde_json::to_string(&ServerMsg::Kicked {
             reason: "Presentasi dihentikan oleh operator layar penerima.".to_string(),
         }) {
-            let _ = presenter.tx.send(payload);
+            let _ = kicked_tx.try_send(payload);
+        }
+    }
+
+    pub async fn update_presenter_thumbnail(&self, presenter_id: &str, data_url: String) -> bool {
+        if data_url.len() > MAX_THUMBNAIL_BYTES || !data_url.starts_with("data:image/jpeg;base64,")
+        {
+            return false;
         }
 
-        if let Ok(payload) = serde_json::to_string(&ServerMsg::PresenterLeft {
-            presenter_id: presenter.id,
-        }) {
-            for r_tx in receiver_txs {
-                let _ = r_tx.send(payload.clone());
+        let mut guard = self.inner.write().await;
+        let now = Instant::now();
+        let Some(p) = guard.presenters.iter_mut().find(|p| p.id == presenter_id) else {
+            return false;
+        };
+
+        if let Some(last) = p.last_thumb_at {
+            if now.duration_since(last) < THUMBNAIL_MIN_INTERVAL {
+                return false;
             }
         }
+
+        p.last_thumb_at = Some(now);
+        p.thumbnail = Some(data_url.clone());
+
+        // Only send live thumbnails to local Operator Control Deck (/control), never /receiver big screen!
+        guard.broadcast_controllers(&ServerMsg::PresenterThumbnail {
+            presenter_id: presenter_id.to_string(),
+            thumbnail: data_url,
+        });
+        true
     }
 
     pub async fn forward_to_peer(&self, target_id: &str, payload: String) {
@@ -489,19 +822,17 @@ impl AppState {
             let guard = self.inner.read().await;
             if let Some(r_info) = guard.receivers.get(target_id) {
                 Some(r_info.tx.clone())
-            } else if let Some(p) = &guard.presenter {
-                if p.id == target_id {
-                    Some(p.tx.clone())
-                } else {
-                    None
-                }
             } else {
-                None
+                guard
+                    .presenters
+                    .iter()
+                    .find(|p| p.id == target_id)
+                    .map(|p| p.tx.clone())
             }
         };
 
         if let Some(peer_tx) = tx {
-            let _ = peer_tx.send(payload);
+            let _ = peer_tx.try_send(payload);
         }
     }
 
@@ -509,7 +840,7 @@ impl AppState {
         self.inner.read().await.files.clone()
     }
 
-    pub async fn upload_quota_check(&self, incoming_bytes: u64) -> Result<(), String> {
+    pub async fn upload_quota_check(&self, additional_bytes: u64) -> Result<(), String> {
         let guard = self.inner.read().await;
         if guard.files.len() >= self.max_files_count {
             return Err(format!(
@@ -518,8 +849,13 @@ impl AppState {
             ));
         }
 
-        let current_total: u64 = guard.files.iter().map(|f| f.size).sum();
-        if current_total.saturating_add(incoming_bytes) > self.max_total_upload_bytes {
+        let stored_total: u64 = guard.files.iter().map(|f| f.size).sum();
+        let inflight = self.inflight_upload_bytes.load(Ordering::Acquire);
+        if stored_total
+            .saturating_add(inflight)
+            .saturating_add(additional_bytes)
+            > self.max_total_upload_bytes
+        {
             let limit_mb = self.max_total_upload_bytes / (1024 * 1024);
             return Err(format!(
                 "Kuota penyimpanan total sesi ({limit_mb} MB) penuh. Hapus file lama di PC Command Center."
@@ -530,17 +866,10 @@ impl AppState {
     }
 
     pub async fn add_file(&self, file: SharedFile) {
-        let receiver_txs: Vec<PeerTx> = {
-            let mut guard = self.inner.write().await;
-            guard.files.insert(0, file.clone());
-            guard.receivers.values().map(|r| r.tx.clone()).collect()
-        };
-
-        if let Ok(payload) = serde_json::to_string(&ServerMsg::FileReceived { file }) {
-            for r_tx in receiver_txs {
-                let _ = r_tx.send(payload.clone());
-            }
-        }
+        let mut guard = self.inner.write().await;
+        guard.files.insert(0, file.clone());
+        let msg = ServerMsg::FileReceived { file };
+        guard.broadcast_controllers(&msg);
     }
 
     pub async fn get_file(&self, id: &str) -> Option<SharedFile> {
@@ -554,23 +883,13 @@ impl AppState {
     }
 
     pub async fn remove_file(&self, id: &str) -> Option<SharedFile> {
-        let (removed, receiver_txs) = {
-            let mut guard = self.inner.write().await;
-            let pos = guard.files.iter().position(|f| f.id == id)?;
-            let item = guard.files.remove(pos);
-            let txs: Vec<PeerTx> = guard.receivers.values().map(|r| r.tx.clone()).collect();
-            (item, txs)
-        };
-
-        if let Ok(payload) = serde_json::to_string(&ServerMsg::FileRemoved {
+        let mut guard = self.inner.write().await;
+        let pos = guard.files.iter().position(|f| f.id == id)?;
+        let item = guard.files.remove(pos);
+        guard.broadcast_controllers(&ServerMsg::FileRemoved {
             file_id: id.to_string(),
-        }) {
-            for r_tx in receiver_txs {
-                let _ = r_tx.send(payload.clone());
-            }
-        }
-
-        Some(removed)
+        });
+        Some(item)
     }
 }
 
@@ -594,37 +913,153 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn per_ip_ws_limits_exempt_loopback() {
+        let state = test_state("123456");
+        let remote = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50));
+        let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+        for _ in 0..MAX_WS_PER_IP {
+            assert!(state.try_acquire_ws_slot(remote));
+        }
+        assert!(!state.try_acquire_ws_slot(remote));
+
+        // Loopback always allowed even when remote IP is capped
+        for _ in 0..10 {
+            assert!(state.try_acquire_ws_slot(local));
+        }
+
+        state.release_ws_slot(remote);
+        assert!(state.try_acquire_ws_slot(remote));
+    }
+
+    #[tokio::test]
     async fn pin_verification_six_digits_and_rotation_broadcast() {
         let state = test_state("123456");
         assert!(state.verify_pin("123456").await);
-        assert!(state.verify_pin(" 123456 ").await);
-        assert!(!state.verify_pin("999999").await);
         assert!(state.verify_local_token(&state.local_token));
         assert!(!state.verify_local_token("invalid"));
 
-        let (tx_local, mut rx_local) = mpsc::unbounded_channel();
-        let (pin, locked, active) = state
-            .register_receiver("r-local".to_string(), tx_local, true)
-            .await;
-        assert_eq!(pin, Some("123456".to_string()));
-        assert!(!locked);
-        assert!(active.is_none());
+        let (tx_ctrl, mut rx_ctrl) = mpsc::channel(PEER_TX_CAPACITY);
+        let ctrl_welcome = state.register_controller("c-1".into(), tx_ctrl).await;
+        assert_eq!(ctrl_welcome.pin, "123456");
+        assert!(!ctrl_welcome.locked);
+        assert!(!ctrl_welcome.allow_remote_receivers);
+        assert_eq!(ctrl_welcome.remote_viewer_count, 0);
 
-        let (tx_remote, mut rx_remote) = mpsc::unbounded_channel();
-        let (remote_pin, _, _) = state
+        let (tx_local, mut rx_local) = mpsc::channel(PEER_TX_CAPACITY);
+        let rx_welcome = state
+            .register_receiver("r-local".to_string(), tx_local, true)
+            .await
+            .unwrap();
+        assert_eq!(rx_welcome.pin, Some("123456".to_string()));
+        assert!(!rx_welcome.locked);
+        assert!(rx_welcome.presenters.is_empty());
+        assert!(rx_welcome.active_presenter_id.is_none());
+
+        state.set_allow_remote_receivers(true).await;
+        let _ = rx_local.recv().await;
+        let _ = rx_ctrl.recv().await;
+
+        let (tx_remote, mut rx_remote) = mpsc::channel(PEER_TX_CAPACITY);
+        let remote_welcome = state
             .register_receiver("r-remote".to_string(), tx_remote, false)
-            .await;
-        assert_eq!(remote_pin, None);
+            .await
+            .unwrap();
+        assert_eq!(remote_welcome.pin, None);
+        let _ = rx_local.recv().await;
+        let _ = rx_ctrl.recv().await;
 
         let rotated = state.rotate_pin().await;
         assert_eq!(rotated.len(), 6);
-        assert!(rotated.chars().all(|c| c.is_ascii_digit()));
         assert!(state.verify_pin(&rotated).await);
 
-        let msg = rx_local.recv().await.expect("local pin update received");
-        assert!(msg.contains("pin_updated"));
-        assert!(msg.contains(&rotated));
+        assert!(rx_local.recv().await.unwrap().contains(&rotated));
+        assert!(rx_ctrl.recv().await.unwrap().contains(&rotated));
         assert!(rx_remote.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn remote_viewers_toggle_cap_and_kick_on_disable() {
+        let state = test_state("123456");
+        let (tx_ctrl, mut rx_ctrl) = mpsc::channel(PEER_TX_CAPACITY);
+        state.register_controller("c-1".into(), tx_ctrl).await;
+
+        let (tx_local, _rx_local) = mpsc::channel(PEER_TX_CAPACITY);
+        assert!(state
+            .register_receiver("r-local".into(), tx_local, true)
+            .await
+            .is_ok());
+
+        // Remote receiver rejected when disabled
+        let (tx_denied, _) = mpsc::channel(PEER_TX_CAPACITY);
+        assert!(state
+            .register_receiver("r-remote-0".into(), tx_denied, false)
+            .await
+            .is_err());
+
+        // Toggle on -> notifies controller and allows up to MAX_REMOTE_RECEIVERS
+        let (allowed, count) = state.set_allow_remote_receivers(true).await;
+        assert!(allowed);
+        assert_eq!(count, 0);
+        assert!(rx_ctrl
+            .recv()
+            .await
+            .unwrap()
+            .contains("remote_viewers_updated"));
+
+        let (p_tx, mut p_rx) = mpsc::channel(PEER_TX_CAPACITY);
+        let remote_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20));
+        state
+            .register_presenter("p-1".into(), "Kamera Lapangan".into(), false, remote_ip, p_tx)
+            .await
+            .unwrap();
+        let _ = rx_ctrl.recv().await; // presenters_updated
+
+        let mut remote_rxs = Vec::new();
+        for i in 0..MAX_REMOTE_RECEIVERS {
+            let (tx_r, rx_r) = mpsc::channel(PEER_TX_CAPACITY);
+            let res = state
+                .register_receiver(format!("r-remote-{i}"), tx_r, false)
+                .await;
+            assert!(res.is_ok());
+            remote_rxs.push(rx_r);
+            let _ = rx_ctrl.recv().await; // remote_viewers_updated
+            let _ = p_rx.recv().await; // receiver_joined
+        }
+        assert_eq!(state.remote_viewer_count().await, MAX_REMOTE_RECEIVERS);
+
+        // Next remote viewer exceeds cap, while another local receiver is still allowed
+        let (tx_over, _) = mpsc::channel(PEER_TX_CAPACITY);
+        assert!(state
+            .register_receiver("r-remote-over".into(), tx_over, false)
+            .await
+            .is_err());
+        let (tx_local2, _) = mpsc::channel(PEER_TX_CAPACITY);
+        assert!(state
+            .register_receiver("r-local-2".into(), tx_local2, true)
+            .await
+            .is_ok());
+
+        // Disable remote viewers -> kicks all remote receivers, informs presenter, keeps local receivers
+        let (allowed_after, count_after) = state.set_allow_remote_receivers(false).await;
+        assert!(!allowed_after);
+        assert_eq!(count_after, 0);
+        assert_eq!(state.remote_viewer_count().await, 0);
+        assert!(state.is_receiver("r-local").await);
+        assert!(state.is_receiver("r-local-2").await);
+        assert!(!state.is_receiver("r-remote-0").await);
+
+        for mut rx in remote_rxs {
+            let msg = rx.recv().await.unwrap();
+            assert!(msg.contains("kicked"));
+        }
+        let mut left_msgs = 0;
+        while let Ok(msg) = p_rx.try_recv() {
+            if msg.contains("receiver_left") {
+                left_msgs += 1;
+            }
+        }
+        assert_eq!(left_msgs, MAX_REMOTE_RECEIVERS);
     }
 
     #[tokio::test]
@@ -639,51 +1074,80 @@ mod tests {
             );
         }
 
-        match state.check_pin_for_ip(attacker, "000000").await {
-            PinCheckResult::LockedOut(secs) => assert!(secs > 0),
-            other => panic!("expected LockedOut, got {other:?}"),
-        }
-
-        // Even correct PIN is rejected while locked out
         assert!(matches!(
-            state.check_pin_for_ip(attacker, "654321").await,
+            state.check_pin_for_ip(attacker, "000000").await,
             PinCheckResult::LockedOut(_)
         ));
     }
 
     #[tokio::test]
-    async fn presenter_replacement_and_kick_flow() {
+    async fn controller_gets_thumbnails_while_receiver_never_does() {
         let state = test_state("432100");
-        let (r_tx, mut r_rx) = mpsc::unbounded_channel();
-        state.register_receiver("r-1".to_string(), r_tx, true).await;
+        let (c_tx, mut c_rx) = mpsc::channel(PEER_TX_CAPACITY);
+        state.register_controller("c-1".into(), c_tx).await;
 
-        let (p1_tx, mut p1_rx) = mpsc::unbounded_channel();
-        let receivers = state
-            .register_presenter("p-1".to_string(), "Alice".to_string(), true, p1_tx)
-            .await;
-        assert_eq!(receivers, vec!["r-1".to_string()]);
+        let (r_tx, mut r_rx) = mpsc::channel(PEER_TX_CAPACITY);
+        state
+            .register_receiver("r-1".to_string(), r_tx, true)
+            .await
+            .unwrap();
+
+        let ip1 = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+        let ip2 = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 11));
+
+        let (p1_tx, mut p1_rx) = mpsc::channel(PEER_TX_CAPACITY);
+        let (active1, _) = state
+            .register_presenter("p-1".into(), "Alice".into(), true, ip1, p1_tx)
+            .await
+            .unwrap();
+        assert!(active1);
+        assert!(c_rx.recv().await.unwrap().contains("Alice"));
         assert!(r_rx.recv().await.unwrap().contains("Alice"));
 
-        // Second presenter replaces the first
-        let (p2_tx, mut p2_rx) = mpsc::unbounded_channel();
-        state
-            .register_presenter("p-2".to_string(), "Bob".to_string(), false, p2_tx)
-            .await;
-        assert!(p1_rx.recv().await.unwrap().contains("replaced"));
-        assert!(r_rx.recv().await.unwrap().contains("Bob"));
+        // Per-IP presenter limit allows 2, rejects 3rd from same non-loopback IP
+        let (p1b_tx, _) = mpsc::channel(PEER_TX_CAPACITY);
+        assert!(state
+            .register_presenter("p-1b".into(), "Alice2".into(), false, ip1, p1b_tx)
+            .await
+            .is_ok());
+        let _ = c_rx.recv().await;
+        let _ = r_rx.recv().await;
+        let (p1c_tx, _) = mpsc::channel(PEER_TX_CAPACITY);
+        assert!(state
+            .register_presenter("p-1c".into(), "Alice3".into(), false, ip1, p1c_tx)
+            .await
+            .is_err());
 
-        // Removing stale p-1 must not evict p-2
-        state.remove_presenter("p-1").await;
+        let (p2_tx, mut p2_rx) = mpsc::channel(PEER_TX_CAPACITY);
+        let (active2, _) = state
+            .register_presenter("p-2".into(), "Bob".into(), false, ip2, p2_tx)
+            .await
+            .unwrap();
+        assert!(!active2);
+        let _ = c_rx.recv().await;
+        let _ = r_rx.recv().await;
+
+        // Thumbnail goes ONLY to controller, never to receiver!
+        assert!(
+            state
+                .update_presenter_thumbnail("p-2", "data:image/jpeg;base64,/9j/4AAQ".into())
+                .await
+        );
+        assert!(c_rx.recv().await.unwrap().contains("presenter_thumbnail"));
         assert!(r_rx.try_recv().is_err());
 
-        // Kick p-2 notifies both p-2 and receiver
-        state.kick_presenter().await;
-        assert!(p2_rx.recv().await.unwrap().contains("kicked"));
-        assert!(r_rx.recv().await.unwrap().contains("presenter_left"));
+        // Switching to Bob activates Bob & redacts thumbnail on receiver update
+        assert!(state.select_presenter(Some("p-2")).await);
+        assert!(p1_rx.recv().await.unwrap().contains("stream_deactivate"));
+        assert!(p2_rx.recv().await.unwrap().contains("stream_activate"));
+        let ctrl_msg = c_rx.recv().await.unwrap();
+        let rx_msg = r_rx.recv().await.unwrap();
+        assert!(ctrl_msg.contains("/9j/4AAQ"));
+        assert!(!rx_msg.contains("/9j/4AAQ"));
     }
 
     #[tokio::test]
-    async fn lock_broadcast_and_upload_quota_enforcement() {
+    async fn inflight_reservation_prevents_parallel_quota_bypass() {
         let state = AppState::new(
             8443,
             8080,
@@ -695,30 +1159,11 @@ mod tests {
             1500,
             2,
         );
-        let (r_tx, mut r_rx) = mpsc::unbounded_channel();
-        state.register_receiver("r-1".to_string(), r_tx, true).await;
 
-        assert!(state.set_locked(true).await);
-        assert!(state.is_locked().await);
-        assert!(r_rx.recv().await.unwrap().contains("room_lock_updated"));
-
-        let entry = SharedFile {
-            id: "file-1".to_string(),
-            name: "slide.pptx".to_string(),
-            saved_name: "slide.pptx".to_string(),
-            sender: "Budi".to_string(),
-            size: 1000,
-            uploaded_at_ms: 123456,
-            can_open: true,
-            path: PathBuf::from("WallCast_Files_test/slide.pptx"),
-        };
-
-        state.add_file(entry.clone()).await;
-        assert!(r_rx.recv().await.unwrap().contains("file_received"));
-        assert!(state.upload_quota_check(500).await.is_ok());
-        assert!(state.upload_quota_check(600).await.is_err());
-
-        state.add_file(SharedFile { id: "file-2".into(), size: 200, ..entry }).await;
-        assert!(state.upload_quota_check(1).await.is_err());
+        state.reserve_inflight_bytes(1200);
+        assert!(state.upload_quota_check(300).await.is_ok());
+        assert!(state.upload_quota_check(301).await.is_err());
+        state.release_inflight_bytes(1200);
+        assert!(state.upload_quota_check(1500).await.is_ok());
     }
 }

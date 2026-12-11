@@ -65,16 +65,6 @@ fn extract_host_without_port(host_header: Option<&str>, fallback: &str) -> Strin
     raw.split(':').next().unwrap_or(fallback).to_string()
 }
 
-fn is_loopback_host_header(host_header: Option<&str>) -> bool {
-    let Some(raw) = host_header.map(str::trim).filter(|s| !s.is_empty()) else {
-        return true;
-    };
-    let host_only = extract_host_without_port(Some(raw), "");
-    host_only.eq_ignore_ascii_case("127.0.0.1")
-        || host_only.eq_ignore_ascii_case("localhost")
-        || host_only == "[::1]"
-}
-
 async fn http_loopback_or_redirect(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
@@ -83,7 +73,7 @@ async fn http_loopback_or_redirect(
 ) -> Response {
     if addr.ip().is_loopback() {
         let host_hdr = web::request_host(req.headers(), req.uri());
-        if !is_loopback_host_header(host_hdr) {
+        if !web::is_loopback_host_header(host_hdr) {
             tracing::warn!(
                 "Blocked loopback request with non-loopback host {:?} from {}",
                 host_hdr,
@@ -104,12 +94,24 @@ async fn http_loopback_or_redirect(
         .map(|i| i.ip.as_str())
         .unwrap_or("127.0.0.1");
     let host_header = web::request_host(req.headers(), req.uri());
-    let host = extract_host_without_port(host_header, fallback_host);
-    let path_and_query = req
+    let candidate_host = extract_host_without_port(host_header, fallback_host);
+    let host = if state.interfaces.iter().any(|i| i.ip == candidate_host) {
+        candidate_host
+    } else {
+        fallback_host.to_string()
+    };
+
+    let raw_pq = req
         .uri()
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/");
+    let path_and_query = if raw_pq.starts_with('/') && !raw_pq.starts_with("//") {
+        raw_pq
+    } else {
+        "/"
+    };
+
     let target = format!("https://{host}:{}{path_and_query}", state.https_port);
     Redirect::temporary(&target).into_response()
 }
@@ -124,7 +126,9 @@ fn print_startup_banner(
     println!("==============================================================");
     println!("  WallCast - Share Screen LAN & Command Center");
     println!("==============================================================");
-    println!("  Layar Penerima (PC ini) : {receiver_url}");
+    println!("  Layar Utama (Videowall) : {receiver_url}");
+    let control_url = receiver_url.replace("/receiver", "/control");
+    println!("  Panel Operator (Monitor1): {control_url}");
     if interfaces.is_empty() {
         println!("  Alamat Presenter (LAN)  : https://127.0.0.1:{https_port}");
     } else {

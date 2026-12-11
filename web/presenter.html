@@ -134,7 +134,7 @@
     <section id="activeCard" class="card hidden">
       <div class="row-between">
         <h2 id="activeTitle" class="card-title" style="margin: 0;">Sedang Berbagi Layar</h2>
-        <span class="badge"><span class="dot online"></span> LIVE</span>
+        <span id="liveStateBadge" class="badge"><span id="liveStateDot" class="dot warn"></span> <span id="liveStateText">STANDBY</span></span>
       </div>
 
       <div id="previewBox" class="preview-box">
@@ -195,6 +195,9 @@
         <button id="flipCameraBtn" class="btn hidden" type="button" style="flex: 1;">
           🔄 Balik Kamera
         </button>
+        <button id="togglePreviewBtn" class="btn hidden" type="button" style="flex: 1;">
+          ⚡ Hemat CPU (Sembunyikan Preview)
+        </button>
         <button id="stopShareBtn" class="btn btn-danger" type="button" style="flex: 1;">
           ⏹️ Berhenti Share
         </button>
@@ -202,7 +205,7 @@
     </section>
 
     <div class="footer-link">
-      Menyiapkan PC layar utama? <a href="/receiver">Buka Mode Layar Penerima</a>
+      Ingin ikut menonton layar utama di perangkat ini? <a href="/receiver" target="_blank" rel="noopener">Buka Mode Penonton (/receiver)</a>
     </div>
   </div>
 

@@ -7,6 +7,8 @@
   const setupCard = document.getElementById("setupCard");
   const activeCard = document.getElementById("activeCard");
   const activeTitle = document.getElementById("activeTitle");
+  const liveStateDot = document.getElementById("liveStateDot");
+  const liveStateText = document.getElementById("liveStateText");
 
   const modeTabs = document.getElementById("modeTabs");
   const nameInput = document.getElementById("nameInput");
@@ -63,6 +65,7 @@
   const bitrateVal = document.getElementById("bitrateVal");
   const switchSourceBtn = document.getElementById("switchSourceBtn");
   const flipCameraBtn = document.getElementById("flipCameraBtn");
+  const togglePreviewBtn = document.getElementById("togglePreviewBtn");
   const stopShareBtn = document.getElementById("stopShareBtn");
 
   const QUALITY_PRESETS = {
@@ -106,12 +109,20 @@
   let durationTimer = null;
   let statsTimer = null;
   let canvasKeepAliveTimer = null;
+  let thumbnailTimer = null;
+  let thumbInitTimer = null;
   let laserFadeTimer = null;
   let shareStartedAt = 0;
   let localStream = null;
+  let isLiveOnStage = false;
+  let previewHiddenByUser = false;
   let currentQuality = QUALITY_PRESETS.presentation;
   const peers = new Map(); // receiverId -> RTCPeerConnection
   const prevStats = new Map(); // receiverId -> { bytes, timestamp }
+  const thumbCanvas = document.createElement("canvas");
+  thumbCanvas.width = 240;
+  thumbCanvas.height = 135;
+  const thumbCtx = thumbCanvas.getContext("2d");
 
   // Interactive canvas state
   if (window.pdfjsLib) {
@@ -216,9 +227,23 @@
         // ignore
       }
 
-      httpsWarning.innerHTML = httpsHint
-        ? `Browser membutuhkan koneksi aman (HTTPS) untuk berbagi layar/kamera. Silakan buka <a href="${httpsHint}" style="color:#fff;font-weight:700;">${httpsHint}</a>`
-        : "Halaman harus dibuka melalui HTTPS agar fitur berbagi layar dan kamera dapat bekerja.";
+      httpsWarning.textContent = "";
+      if (httpsHint) {
+        httpsWarning.appendChild(
+          document.createTextNode(
+            "Browser membutuhkan koneksi aman (HTTPS) untuk berbagi layar/kamera. Silakan buka "
+          )
+        );
+        const link = document.createElement("a");
+        link.href = httpsHint;
+        link.textContent = httpsHint;
+        link.style.color = "#fff";
+        link.style.fontWeight = "700";
+        httpsWarning.appendChild(link);
+      } else {
+        httpsWarning.textContent =
+          "Halaman harus dibuka melalui HTTPS agar fitur berbagi layar dan kamera dapat bekerja.";
+      }
       httpsWarning.classList.remove("hidden");
       startShareBtn.disabled = true;
       return false;
@@ -282,7 +307,7 @@
   function evictDistantPdfCaches() {
     for (let i = 0; i < slides.length; i++) {
       const s = slides[i];
-      if (s.kind === "pdf" && s.cachedCanvas && Math.abs(i - slideIndex) > 2) {
+      if (s.kind === "pdf" && s.cachedCanvas && Math.abs(i - slideIndex) > 1) {
         s.cachedCanvas = null;
         s.cachedW = 0;
         s.cachedH = 0;
@@ -993,6 +1018,10 @@
     }, 1000);
 
     statsTimer = setInterval(async () => {
+      if (!isLiveOnStage) {
+        bitrateVal.textContent = "Standby (hemat CPU)";
+        return;
+      }
       const firstEntry = peers.entries().next().value;
       if (!firstEntry) {
         bitrateVal.textContent = "Menunggu penerima";
@@ -1028,17 +1057,65 @@
       } catch {
         // ignore stats error
       }
-    }, 1000);
+    }, 3000);
+  }
+
+  function sendThumbnailSnapshot() {
+    if (!thumbCtx || !ws || ws.readyState !== WebSocket.OPEN || !localStream) return;
+    const isCanvasMode = activeMode === "slides" || activeMode === "whiteboard";
+    let src = null;
+    let srcW = 0;
+    let srcH = 0;
+
+    if (isCanvasMode) {
+      src = stageCanvas;
+      srcW = stageCanvas.width;
+      srcH = stageCanvas.height;
+    } else if (localPreview.videoWidth > 0 && localPreview.videoHeight > 0) {
+      src = localPreview;
+      srcW = localPreview.videoWidth;
+      srcH = localPreview.videoHeight;
+    }
+
+    if (!src || srcW <= 0 || srcH <= 0) return;
+    try {
+      thumbCtx.fillStyle = "#020617";
+      thumbCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+      const scale = Math.min(thumbCanvas.width / srcW, thumbCanvas.height / srcH);
+      const drawW = srcW * scale;
+      const drawH = srcH * scale;
+      const dx = (thumbCanvas.width - drawW) / 2;
+      const dy = (thumbCanvas.height - drawH) / 2;
+      thumbCtx.drawImage(src, dx, dy, drawW, drawH);
+
+      const dataUrl = thumbCanvas.toDataURL("image/jpeg", 0.55);
+      if (dataUrl.length <= 32000) {
+        ws.send(JSON.stringify({ type: "thumbnail_update", data_url: dataUrl }));
+      }
+    } catch {
+      // ignore snapshot failure
+    }
+  }
+
+  function startThumbnailLoop() {
+    clearTimeout(thumbInitTimer);
+    clearInterval(thumbnailTimer);
+    thumbInitTimer = setTimeout(sendThumbnailSnapshot, 500);
+    thumbnailTimer = setInterval(sendThumbnailSnapshot, 3000);
   }
 
   function stopTimers() {
     clearInterval(durationTimer);
     clearInterval(statsTimer);
     clearInterval(canvasKeepAliveTimer);
+    clearInterval(thumbnailTimer);
+    clearTimeout(thumbInitTimer);
     clearTimeout(laserFadeTimer);
     durationTimer = null;
     statsTimer = null;
     canvasKeepAliveTimer = null;
+    thumbnailTimer = null;
+    thumbInitTimer = null;
     prevStats.clear();
   }
 
@@ -1108,27 +1185,47 @@
     localPreview.srcObject = null;
   }
 
+  function updateLiveStateUi() {
+    if (isLiveOnStage) {
+      liveStateDot.className = "dot online";
+      liveStateText.textContent = "LIVE — Tampil di Layar";
+      setBadge("online", "LIVE");
+    } else {
+      liveStateDot.className = "dot warn";
+      liveStateText.textContent = "STANDBY — Menunggu Dipilih Operator";
+      setBadge("warn", "Standby");
+      bitrateVal.textContent = "Standby (hemat CPU)";
+    }
+  }
+
   function configureActiveUiForMode() {
     const isCanvasMode = activeMode === "slides" || activeMode === "whiteboard";
-    previewBox.classList.toggle("hidden", isCanvasMode);
+    previewBox.classList.toggle("hidden", isCanvasMode || previewHiddenByUser);
     canvasStageWrap.classList.toggle("hidden", !isCanvasMode);
     slideNavBar.classList.toggle("hidden", activeMode !== "slides");
     wbBgToggleBtn.classList.toggle("hidden", activeMode !== "whiteboard");
     switchSourceBtn.classList.toggle("hidden", activeMode !== "screen");
     flipCameraBtn.classList.toggle("hidden", activeMode !== "camera");
+    togglePreviewBtn.classList.toggle("hidden", isCanvasMode);
+    togglePreviewBtn.textContent = previewHiddenByUser
+      ? "👁️ Tampilkan Preview"
+      : "⚡ Hemat CPU (Sembunyikan Preview)";
 
     if (activeMode === "slides") {
-      activeTitle.textContent = "Sedang Presentasi Slide";
+      activeTitle.textContent = "Presentasi Slide";
     } else if (activeMode === "camera") {
-      activeTitle.textContent = "Sedang Berbagi Kamera";
+      activeTitle.textContent = "Berbagi Kamera";
     } else if (activeMode === "whiteboard") {
-      activeTitle.textContent = "Sedang Berbagi Papan Tulis";
+      activeTitle.textContent = "Papan Tulis";
     } else {
-      activeTitle.textContent = "Sedang Berbagi Layar";
+      activeTitle.textContent = "Berbagi Layar";
     }
+    updateLiveStateUi();
   }
 
   function stopSharing(notifyServer) {
+    isLiveOnStage = false;
+    previewHiddenByUser = false;
     stopTimers();
     closeAllPeers();
     cleanupLocalStream();
@@ -1191,7 +1288,7 @@
           break;
 
         case "welcome_presenter":
-          setBadge("online", "Sedang Share");
+          isLiveOnStage = Boolean(msg.active);
           setupCard.classList.add("hidden");
           activeCard.classList.remove("hidden");
           configureActiveUiForMode();
@@ -1199,13 +1296,33 @@
             localPreview.srcObject = localStream;
           }
           startTimers();
+          startThumbnailLoop();
+          if (isLiveOnStage) {
+            for (const rxId of msg.receivers || []) {
+              await createOfferForReceiver(rxId);
+            }
+          }
+          break;
+
+        case "stream_activate":
+          isLiveOnStage = true;
+          updateLiveStateUi();
+          closeAllPeers();
           for (const rxId of msg.receivers || []) {
             await createOfferForReceiver(rxId);
           }
           break;
 
+        case "stream_deactivate":
+          isLiveOnStage = false;
+          closeAllPeers();
+          updateLiveStateUi();
+          break;
+
         case "receiver_joined":
-          await createOfferForReceiver(msg.receiver_id);
+          if (isLiveOnStage) {
+            await createOfferForReceiver(msg.receiver_id);
+          }
           break;
 
         case "receiver_left": {
@@ -1313,10 +1430,9 @@
         }
         renderCanvas();
         clearInterval(canvasKeepAliveTimer);
-        canvasKeepAliveTimer = setInterval(renderCanvas, 400);
+        canvasKeepAliveTimer = setInterval(renderCanvas, 1500);
 
-        const fps = currentQuality.frameRate >= 30 ? 30 : 24;
-        localStream = stageCanvas.captureStream(fps);
+        localStream = stageCanvas.captureStream(15);
         applyTrackHints(localStream, currentQuality, false);
         connectAndJoin(pin, name, false);
         return;
@@ -1457,7 +1573,24 @@
   startShareBtn.addEventListener("click", handleStartShare);
   switchSourceBtn.addEventListener("click", handleSwitchSource);
   flipCameraBtn.addEventListener("click", handleFlipCamera);
+  togglePreviewBtn.addEventListener("click", () => {
+    previewHiddenByUser = !previewHiddenByUser;
+    const isCanvasMode = activeMode === "slides" || activeMode === "whiteboard";
+    previewBox.classList.toggle("hidden", isCanvasMode || previewHiddenByUser);
+    togglePreviewBtn.textContent = previewHiddenByUser
+      ? "👁️ Tampilkan Preview"
+      : "⚡ Hemat CPU (Sembunyikan Preview)";
+  });
   stopShareBtn.addEventListener("click", () => stopSharing(true));
+
+  document.addEventListener("visibilitychange", () => {
+    if (!localStream || activeMode === "slides" || activeMode === "whiteboard") return;
+    if (document.hidden) {
+      localPreview.pause();
+    } else if (!previewHiddenByUser) {
+      localPreview.play().catch(() => {});
+    }
+  });
 
   pinInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {

@@ -5,14 +5,12 @@ use std::time::{Duration, SystemTime};
 
 const MAX_CERT_AGE: Duration = Duration::from_secs(180 * 24 * 60 * 60);
 
-fn cert_cache_dir() -> PathBuf {
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+fn cert_cache_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|local_app_data| {
         PathBuf::from(local_app_data)
             .join("wallcast")
             .join("certs")
-    } else {
-        std::env::temp_dir().join("wallcast_certs")
-    }
+    })
 }
 
 fn build_san_list(lan_ips: &[String]) -> Vec<String> {
@@ -87,19 +85,23 @@ pub fn load_or_generate_tls_pem(lan_ips: &[String]) -> Result<(Vec<u8>, Vec<u8>)
     let sans_text = sans.join("\n");
     let cache_dir = cert_cache_dir();
 
-    if let Some(cached) = try_load_cached(&cache_dir, &sans_text) {
-        tracing::info!("Reusing cached self-signed TLS certificate from {}", cache_dir.display());
-        return Ok(cached);
+    if let Some(ref dir) = cache_dir {
+        if let Some(cached) = try_load_cached(dir, &sans_text) {
+            tracing::info!("Reusing cached self-signed TLS certificate from {}", dir.display());
+            return Ok(cached);
+        }
     }
 
     let (cert_pem, key_pem) = generate_tls_pem(&sans)?;
 
-    if let Err(err) = fs::create_dir_all(&cache_dir) {
-        tracing::warn!("Could not create cert cache dir {}: {err}", cache_dir.display());
-    } else {
-        let _ = fs::write(cache_dir.join("cert.pem"), &cert_pem);
-        let _ = fs::write(cache_dir.join("key.pem"), &key_pem);
-        let _ = fs::write(cache_dir.join("sans.txt"), &sans_text);
+    if let Some(ref dir) = cache_dir {
+        if let Err(err) = fs::create_dir_all(dir) {
+            tracing::warn!("Could not create cert cache dir {}: {err}", dir.display());
+        } else {
+            let _ = fs::write(dir.join("cert.pem"), &cert_pem);
+            let _ = fs::write(dir.join("key.pem"), &key_pem);
+            let _ = fs::write(dir.join("sans.txt"), &sans_text);
+        }
     }
 
     Ok((cert_pem, key_pem))
