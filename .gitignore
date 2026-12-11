@@ -7,3 +7,9 @@ Thumbs.db
 *.pem
 *.key
 WallCast_Files*/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.keystore
+*.jks

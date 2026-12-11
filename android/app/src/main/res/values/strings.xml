@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WallCast Android</string>
+    <string name="app_subtitle">Bagikan layar penuh HP/tablet (Termux, browser, semua aplikasi) ke Command Center lewat LAN</string>
+    <string name="status_idle">Siap</string>
+    <string name="status_connecting">Menghubungkan...</string>
+    <string name="status_standby">STANDBY</string>
+    <string name="status_live">LIVE</string>
+    <string name="label_server_url">Alamat Server WallCast (HTTPS)</string>
+    <string name="hint_server_url">https://192.168.1.10:8443</string>
+    <string name="btn_scan_qr">Scan QR</string>
+    <string name="label_name">Nama Anda / Perangkat</string>
+    <string name="hint_name">Contoh: Andi - Samsung</string>
+    <string name="label_pin">PIN Akses 6 Digit</string>
+    <string name="hint_pin">000000</string>
+    <string name="label_quality">Kualitas Tampilan</string>
+    <string name="quality_720p">Hemat Wi-Fi (720p)</string>
+    <string name="quality_1080p">Tajam (1080p · Teks Jelas)</string>
+    <string name="btn_start_share">Mulai Share Layar Penuh</string>
+    <string name="btn_stop_share">Berhenti Share Layar</string>
+    <string name="active_tip">Anda dapat langsung berpindah ke Termux, browser, atau aplikasi lain sekarang — tampilan layar HP tetap mengalir ke PC Command Center.</string>
+    <string name="notif_channel_name">WallCast Screen Share</string>
+    <string name="notif_title">WallCast sedang berbagi layar</string>
+    <string name="notif_text">Terhubung ke %1$s</string>
+    <string name="notif_action_stop">Berhenti Share</string>
+</resources>

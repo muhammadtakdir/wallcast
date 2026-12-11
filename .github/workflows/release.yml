@@ -65,9 +65,43 @@ jobs:
           name: ${{ matrix.asset_name }}
           path: release-assets/${{ matrix.asset_name }}
 
+  build-android:
+    name: Build (wallcast-android.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Run unit tests and build release APK
+        working-directory: android
+        run: gradle testDebugUnitTest assembleRelease
+
+      - name: Prepare Android release asset
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp android/app/build/outputs/apk/release/app-release.apk release-assets/wallcast-android.apk
+
+      - name: Upload Android build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallcast-android.apk
+          path: release-assets/wallcast-android.apk
+
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-android]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -91,5 +125,5 @@ jobs:
             gh release create "$GITHUB_REF_NAME" release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "WallCast $GITHUB_REF_NAME" \
-              --notes "Portable single-file binaries for Windows x64, Linux x64, macOS Apple Silicon (arm64), and macOS Intel (x64)."
+              --notes "Portable single-file binaries for Windows x64, Linux x64, macOS Apple Silicon (arm64), macOS Intel (x64), and Android companion APK (wallcast-android.apk)."
           fi

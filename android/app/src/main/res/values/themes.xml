@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WallCast" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/wc_accent</item>
+        <item name="colorOnPrimary">@color/wc_surface_dark</item>
+        <item name="colorSurface">@color/wc_surface</item>
+        <item name="colorOnSurface">@color/wc_text</item>
+        <item name="android:windowBackground">@color/wc_bg</item>
+        <item name="android:statusBarColor">@color/wc_bg</item>
+        <item name="android:navigationBarColor">@color/wc_bg</item>
+    </style>
+</resources>

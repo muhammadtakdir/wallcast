@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="wc_bg">#0B1120</color>
+    <color name="wc_surface">#1E293B</color>
+    <color name="wc_surface_dark">#020617</color>
+    <color name="wc_border">#334155</color>
+    <color name="wc_accent">#38BDF8</color>
+    <color name="wc_accent_strong">#0284C7</color>
+    <color name="wc_text">#F8FAFC</color>
+    <color name="wc_text_muted">#94A3B8</color>
+    <color name="wc_success">#22C55E</color>
+    <color name="wc_warning">#F59E0B</color>
+    <color name="wc_danger">#EF4444</color>
+</resources>

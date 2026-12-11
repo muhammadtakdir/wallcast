@@ -4,7 +4,7 @@ Aplikasi share screen LAN ringan, gratis, tanpa batas waktu, dan dapat berjalan 
 
 ## Download (Windows, Linux, dan macOS)
 
-- **Untuk peserta (presenter / penonton)**: Tidak perlu menginstal apa pun di Windows, Linux, macOS, Android, maupun iOS/iPadOS. Cukup buka browser dan masukkan alamat HTTPS + PIN 6 digit.
+- **Untuk peserta (presenter / penonton)**: Tidak perlu menginstal apa pun di Windows, Linux, macOS, Android, maupun iOS/iPadOS. Cukup buka browser dan masukkan alamat HTTPS + PIN 6 digit. (Khusus HP/tablet Android yang ingin membagikan **layar penuh beserta aplikasi aktif lain** seperti Termux atau browser, tersedia aplikasi pendamping **`wallcast-android.apk`** di halaman [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest).)
 - **Untuk PC utama / layar penerima (Command Center)**:
   - **Windows 10/11 64-bit** (download langsung): [`wallcast.exe` (~5,9 MB)](https://github.com/muhammadtakdir/wallcast/raw/main/dist/wallcast.exe)
   - **Linux 64-bit** (`wallcast-linux-x64`) dan **macOS** (`wallcast-macos-arm64` untuk Apple Silicon / `wallcast-macos-x64` untuk Intel): unduh dari [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest) atau build langsung dari source (lihat panduan di bawah).
@@ -44,7 +44,17 @@ Peserta yang menggunakan ponsel atau tablet tetap dapat langsung melakukan prese
 2. **Kamera**: Bagikan kamera belakang atau depan (+ suara mikrofon bila dicentang) beserta tombol balik kamera, cocok untuk menampilkan dokumen fisik, papan tulis ruangan, atau kondisi lapangan.
 3. **Papan Tulis Digital**: Gambar atau tulis sketsa bebas secara real-time di layar Command Center (pilihan latar gelap/terang, warna, undo).
 
-Catatan teknis browser mobile: Browser ponsel/tablet (Chrome Android, Safari iOS/iPadOS) tidak mengizinkan perekaman layar penuh aplikasi lain (`getDisplayMedia`) dari halaman web karena kebijakan keamanan sistem operasi. Jika perlu menampilkan layar penuh aplikasi Android lain ke layar besar, Anda dapat menggunakan alat mirroring gratis seperti `scrcpy` di PC/laptop via USB atau Wi-Fi.
+Catatan teknis browser mobile: Browser ponsel/tablet (Chrome Android, Safari iOS/iPadOS) tidak mengizinkan perekaman layar penuh aplikasi lain (`getDisplayMedia`) dari halaman web karena kebijakan keamanan sistem operasi. Untuk menampilkan aplikasi Android aktif (seperti Termux, browser, atau aplikasi kantor) tanpa kabel dan tanpa laptop, gunakan aplikasi pendamping **`wallcast-android.apk`** di bawah ini.
+
+### Share Layar Penuh Aplikasi Aktif di Android (`wallcast-android.apk`)
+
+Jika peserta memakai HP atau tablet Android dan ingin membagikan **seluruh layar beserta aplikasi lain yang sedang aktif** (Termux, browser, dokumen, dll.) langsung ke WallCast tanpa kabel/laptop:
+
+1. Unduh dan pasang `wallcast-android.apk` dari halaman [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest) (izinkan pemasangan dari sumber tepercaya bila diminta Android).
+2. Pastikan HP/tablet Android berada di Wi-Fi / LAN yang sama dengan PC Command Center.
+3. Buka aplikasi **WallCast Android**, ketuk **Scan QR** untuk memindai QR Code di Layar Utama (atau ketik alamat `https://<IP>:8443`), isi nama dan **PIN 6 digit**.
+4. Ketuk **Mulai Share Layar Penuh** dan setujui izin perekaman layar Android (`MediaProjection`).
+5. Setelah status menjadi `STANDBY` atau `LIVE`, Anda bebas berpindah ke **Termux**, browser, atau aplikasi lain—tampilan layar HP akan terus mengalir ke layar utama Command Center (dan thumbnail-nya muncul di Panel Operator `/control`).
 
 ## Kirim File ke PC Command Center (Pengganti WhatsApp)
 
