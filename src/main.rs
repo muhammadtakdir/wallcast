@@ -32,9 +32,13 @@ struct Cli {
     #[arg(long, default_value_t = 8080)]
     http_port: u16,
 
-    /// Tentukan PIN akses awal (default: 6 digit acak)
+    /// Tentukan PIN presenter awal (default: 6 digit acak)
     #[arg(long)]
     pin: Option<String>,
+
+    /// Tentukan PIN penonton LAN awal (default: 6 digit acak berbeda dari PIN presenter)
+    #[arg(long)]
+    viewer_pin: Option<String>,
 
     /// Jangan otomatis membuka browser saat aplikasi dijalankan
     #[arg(long, default_value_t = false)]
@@ -47,6 +51,10 @@ struct Cli {
     /// Izinkan perangkat jaringan lain membuka Layar Penerima (dengan PIN)
     #[arg(long, default_value_t = false)]
     allow_remote_receivers: bool,
+
+    /// Mode moderasi: setiap presenter baru selalu masuk STANDBY sampai dipilih operator
+    #[arg(long, default_value_t = false)]
+    require_approval: bool,
 
     /// Batas maksimal ukuran per kiriman file dalam MB (default: 100 MB)
     #[arg(long, default_value_t = 100)]
@@ -116,11 +124,14 @@ async fn http_loopback_or_redirect(
     Redirect::temporary(&target).into_response()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn print_startup_banner(
     receiver_url: &str,
     interfaces: &[network::NetworkInterface],
     https_port: u16,
     pin: &str,
+    viewer_pin: &str,
+    require_approval: bool,
     cert_sha256: &str,
     upload_dir: &std::path::Path,
 ) {
@@ -145,7 +156,16 @@ fn print_startup_banner(
             );
         }
     }
-    println!("  PIN Akses (6 digit)     : {pin}");
+    println!("  PIN Presenter (6 digit) : {pin}");
+    println!("  PIN Penonton (Read-Only): {viewer_pin}");
+    println!(
+        "  Moderasi Operator       : {}",
+        if require_approval {
+            "Aktif (Presenter baru selalu STANDBY)"
+        } else {
+            "Otomatis (Presenter pertama langsung LIVE)"
+        }
+    );
     println!(
         "  Sidik Jari TLS (SHA-256): {}",
         cert::format_short_fingerprint(cert_sha256)
@@ -211,13 +231,16 @@ async fn main() {
         interfaces.clone(),
         cert_sha256.clone(),
         cli.pin,
+        cli.viewer_pin,
         upload_dir.clone(),
         cli.allow_remote_receivers,
+        cli.require_approval,
         max_upload_bytes,
         500 * 1024 * 1024,
         50,
     ));
     let initial_pin = state.current_pin().await;
+    let initial_viewer_pin = state.current_viewer_pin().await;
 
     let https_router = web::build_router(state.clone());
     let http_router = web::build_router(state.clone()).layer(middleware::from_fn_with_state(
@@ -274,6 +297,8 @@ async fn main() {
         &interfaces,
         cli.port,
         &initial_pin,
+        &initial_viewer_pin,
+        cli.require_approval,
         &cert_sha256,
         &upload_dir,
     );

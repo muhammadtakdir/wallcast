@@ -46,12 +46,13 @@
 
         <div class="pin-panel">
           <div>
-            <div class="pin-label">PIN Akses Presentasi (6 digit)</div>
+            <div class="pin-label">PIN Presenter (6 digit)</div>
             <div id="pinDisplay" class="pin-digits">------</div>
           </div>
           <div class="row">
             <button id="rotatePinBtn" class="btn hidden" type="button">🔄 Ganti PIN</button>
             <button id="lockRoomBtn" class="btn hidden" type="button">🔒 Kunci Sesi</button>
+            <button id="moderationBtn" class="btn hidden" type="button">🛡️ Moderasi: Otomatis</button>
             <button id="remoteViewersBtn" class="btn hidden" type="button">👁️ Penonton LAN: Nonaktif</button>
           </div>
         </div>
@@ -121,12 +122,12 @@
       <div id="remotePinForm" class="hidden" style="display: flex; flex-direction: column; gap: 16px;">
         <h2 class="card-title">Gabung Sebagai Penonton</h2>
         <div class="field">
-          <label for="viewerPinInput">PIN Akses 6 Digit (lihat di layar utama)</label>
+          <label for="viewerPinInput">PIN Penonton 6 Digit (minta ke operator)</label>
           <input id="viewerPinInput" class="input pin-input" type="text" inputmode="numeric" maxlength="8" placeholder="000000" autocomplete="off">
         </div>
         <button id="joinViewerBtn" class="btn btn-primary btn-lg" type="button">📺 Tonton Layar Utama</button>
         <div class="hint">
-          Mode baca-saja (read-only). Jika ingin memantau sambil berbagi kamera atau slide di laptop/HP, buka halaman ini di tab terpisah.
+          PIN Penonton hanya untuk menonton (read-only). PIN Presenter juga dapat digunakan. Jika ingin memantau sambil berbagi kamera atau slide di laptop/HP, buka halaman ini di tab terpisah.
         </div>
       </div>
 

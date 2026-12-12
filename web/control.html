@@ -31,9 +31,15 @@
 
     <section class="card">
       <div class="row-between">
-        <div>
-          <div class="pin-label">PIN Akses 6 Digit</div>
-          <div id="pinDisplay" class="pin-digits">------</div>
+        <div class="row" style="gap: 24px;">
+          <div>
+            <div class="pin-label">PIN Presenter (6 digit)</div>
+            <div id="pinDisplay" class="pin-digits">------</div>
+          </div>
+          <div id="viewerPinBlock" class="hidden">
+            <div class="pin-label">PIN Penonton LAN (Read-Only)</div>
+            <div id="viewerPinDisplay" class="pin-digits" style="color: var(--accent);">------</div>
+          </div>
         </div>
         <div class="row" style="flex: 1; justify-content: flex-end;">
           <select id="ifaceSelect" class="select hidden" style="width: auto; padding: 8px 12px; font-size: 0.88rem;"></select>
@@ -42,6 +48,7 @@
           <button id="copyUrlBtn" class="btn btn-sm" type="button">📋 Salin Alamat</button>
           <button id="rotatePinBtn" class="btn" type="button">🔄 Ganti PIN</button>
           <button id="lockRoomBtn" class="btn" type="button">🔒 Kunci Sesi</button>
+          <button id="moderationBtn" class="btn" type="button" title="Jika aktif, presenter baru selalu masuk STANDBY sampai dipilih operator">🛡️ Moderasi: Otomatis</button>
           <button id="remoteViewersBtn" class="btn" type="button" title="Izinkan peserta di LAN ikut menonton layar utama (read-only dengan PIN)">👁️ Penonton LAN: Nonaktif</button>
           <button id="standbyAllBtn" class="btn" type="button">⏸️ Layar Standby</button>
         </div>

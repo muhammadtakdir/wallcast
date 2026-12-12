@@ -25,6 +25,7 @@
   const pinDisplay = document.getElementById("pinDisplay");
   const rotatePinBtn = document.getElementById("rotatePinBtn");
   const lockRoomBtn = document.getElementById("lockRoomBtn");
+  const moderationBtn = document.getElementById("moderationBtn");
   const remoteViewersBtn = document.getElementById("remoteViewersBtn");
   const readyFullscreenBtn = document.getElementById("readyFullscreenBtn");
   const openControlBtn = document.getElementById("openControlBtn");
@@ -59,6 +60,7 @@
   let isLocalClient = false;
   let localToken = "";
   let roomLocked = false;
+  let requireApproval = false;
   let allowRemoteViewers = false;
   let remoteViewerCount = 0;
   let certSha256 = "";
@@ -72,6 +74,17 @@
 
   function localAdminHeaders(extra = {}) {
     return localToken ? { ...extra, "X-WallCast-Token": localToken } : extra;
+  }
+
+  function updateModerationButton() {
+    if (!moderationBtn) return;
+    if (requireApproval) {
+      moderationBtn.textContent = "🛡️ Moderasi: Wajib Pilih (STANDBY)";
+      moderationBtn.classList.add("btn-primary");
+    } else {
+      moderationBtn.textContent = "🛡️ Moderasi: Otomatis";
+      moderationBtn.classList.remove("btn-primary");
+    }
   }
 
   function updateRemoteViewersButton() {
@@ -88,6 +101,7 @@
   function updateLocalControlsVisibility() {
     lockRoomBtn.classList.toggle("hidden", !isLocalClient);
     rotatePinBtn.classList.toggle("hidden", !isLocalClient);
+    if (moderationBtn) moderationBtn.classList.toggle("hidden", !isLocalClient);
     remoteViewersBtn.classList.toggle("hidden", !isLocalClient);
     openControlBtn.classList.toggle("hidden", !isLocalClient);
     standbyStageBtn.classList.toggle("hidden", !isLocalClient);
@@ -102,6 +116,7 @@
       lockRoomBtn.classList.remove("btn-danger");
     }
 
+    updateModerationButton();
     updateRemoteViewersButton();
   }
 
@@ -213,6 +228,7 @@
       isLocalClient = Boolean(data.is_local);
       localToken = data.local_token || "";
       roomLocked = Boolean(data.locked);
+      requireApproval = Boolean(data.require_approval);
       allowRemoteViewers = Boolean(data.allow_remote_receivers);
       remoteViewerCount = Number(data.remote_viewer_count) || 0;
       certSha256 = typeof data.cert_sha256 === "string" ? data.cert_sha256 : "";
@@ -328,6 +344,31 @@
       lockRoomBtn.disabled = false;
     }
   });
+
+  if (moderationBtn) {
+    moderationBtn.addEventListener("click", async () => {
+      moderationBtn.disabled = true;
+      try {
+        const res = await fetch("/api/room/moderation", {
+          method: "POST",
+          headers: localAdminHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ require_approval: !requireApproval }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showBanner(err.error || "Gagal mengubah mode moderasi.", "error");
+          return;
+        }
+        const data = await res.json();
+        requireApproval = Boolean(data.require_approval);
+        updateLocalControlsVisibility();
+      } catch {
+        showBanner("Tidak dapat menghubungi server untuk mengubah mode moderasi.", "error");
+      } finally {
+        moderationBtn.disabled = false;
+      }
+    });
+  }
 
   remoteViewersBtn.addEventListener("click", async () => {
     remoteViewersBtn.disabled = true;
@@ -763,6 +804,7 @@
           peerId = msg.peer_id;
           isLocalClient = Boolean(msg.is_local);
           roomLocked = Boolean(msg.locked);
+          requireApproval = Boolean(msg.require_approval);
           allowRemoteViewers = Boolean(msg.allow_remote_receivers);
           remoteViewerCount = Number(msg.remote_viewer_count) || 0;
           updateLocalControlsVisibility();
@@ -842,6 +884,13 @@
         case "room_lock_updated":
           roomLocked = Boolean(msg.locked);
           updateLocalControlsVisibility();
+          break;
+
+        case "moderation_updated":
+          if (isLocalClient) {
+            requireApproval = Boolean(msg.require_approval);
+            updateLocalControlsVisibility();
+          }
           break;
 
         case "pin_updated":

@@ -36,6 +36,12 @@ pub enum PinCheckResult {
     LockedOut(u64),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinRole {
+    Presenter,
+    Viewer,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PresenterSummary {
     pub id: String,
@@ -94,7 +100,9 @@ struct WsTracker {
 #[derive(Debug, Clone)]
 pub struct ControllerWelcome {
     pub pin: String,
+    pub viewer_pin: String,
     pub locked: bool,
+    pub require_approval: bool,
     pub allow_remote_receivers: bool,
     pub remote_viewer_count: usize,
     pub presenters: Vec<PresenterSummary>,
@@ -105,6 +113,7 @@ pub struct ControllerWelcome {
 pub struct ReceiverWelcome {
     pub pin: Option<String>,
     pub locked: bool,
+    pub require_approval: bool,
     pub allow_remote_receivers: bool,
     pub remote_viewer_count: usize,
     pub presenters: Vec<PresenterSummary>,
@@ -114,7 +123,9 @@ pub struct ReceiverWelcome {
 #[derive(Debug)]
 struct RoomState {
     pin: String,
+    viewer_pin: String,
     locked: bool,
+    require_approval: bool,
     allow_remote_receivers: bool,
     receivers: HashMap<String, ReceiverInfo>,
     controllers: HashMap<String, PeerTx>,
@@ -231,8 +242,10 @@ impl AppState {
         interfaces: Vec<NetworkInterface>,
         cert_sha256: String,
         initial_pin: Option<String>,
+        initial_viewer_pin: Option<String>,
         upload_dir: PathBuf,
         allow_remote_receivers: bool,
+        require_approval: bool,
         max_upload_bytes: u64,
         max_total_upload_bytes: u64,
         max_files_count: usize,
@@ -241,6 +254,20 @@ impl AppState {
             .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty())
             .unwrap_or_else(Self::generate_pin);
+
+        let viewer_pin = match initial_viewer_pin
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+        {
+            Some(vp) if vp != pin => vp,
+            Some(_) => {
+                tracing::warn!(
+                    "--viewer-pin sama dengan --pin presenter; membuat PIN penonton 6 digit acak yang berbeda."
+                );
+                Self::generate_distinct_pin(&pin)
+            }
+            None => Self::generate_distinct_pin(&pin),
+        };
 
         Self {
             https_port,
@@ -257,7 +284,9 @@ impl AppState {
             ws_tracker: Mutex::new(WsTracker::default()),
             inner: RwLock::new(RoomState {
                 pin,
+                viewer_pin,
                 locked: false,
+                require_approval,
                 allow_remote_receivers,
                 receivers: HashMap::new(),
                 controllers: HashMap::new(),
@@ -272,6 +301,15 @@ impl AppState {
     pub fn generate_pin() -> String {
         let num: u32 = rand::thread_rng().gen_range(0..1_000_000);
         format!("{num:06}")
+    }
+
+    pub fn generate_distinct_pin(other: &str) -> String {
+        loop {
+            let candidate = Self::generate_pin();
+            if candidate != other {
+                return candidate;
+            }
+        }
     }
 
     pub fn generate_local_token() -> String {
@@ -344,13 +382,22 @@ impl AppState {
         self.inner.read().await.pin.clone()
     }
 
+    pub async fn current_viewer_pin(&self) -> String {
+        self.inner.read().await.viewer_pin.clone()
+    }
+
     #[cfg(test)]
     pub async fn verify_pin(&self, candidate: &str) -> bool {
         let guard = self.inner.read().await;
         constant_time_eq(guard.pin.as_bytes(), candidate.trim().as_bytes())
     }
 
-    pub async fn check_pin_for_ip(&self, ip: IpAddr, candidate: &str) -> PinCheckResult {
+    pub async fn check_pin_for_role(
+        &self,
+        ip: IpAddr,
+        candidate: &str,
+        role: PinRole,
+    ) -> PinCheckResult {
         let mut guard = self.inner.write().await;
         let now = Instant::now();
 
@@ -365,7 +412,16 @@ impl AppState {
             }
         }
 
-        if constant_time_eq(guard.pin.as_bytes(), candidate.trim().as_bytes()) {
+        let cand_bytes = candidate.trim().as_bytes();
+        let matched = match role {
+            PinRole::Presenter => constant_time_eq(guard.pin.as_bytes(), cand_bytes),
+            PinRole::Viewer => {
+                constant_time_eq(guard.viewer_pin.as_bytes(), cand_bytes)
+                    | constant_time_eq(guard.pin.as_bytes(), cand_bytes)
+            }
+        };
+
+        if matched {
             guard.auth_failures.remove(&ip);
             return PinCheckResult::Ok;
         }
@@ -426,24 +482,46 @@ impl AppState {
         locked
     }
 
-    pub async fn rotate_pin(&self) -> String {
+    pub async fn require_approval(&self) -> bool {
+        self.inner.read().await.require_approval
+    }
+
+    pub async fn set_require_approval(&self, require_approval: bool) -> bool {
+        let mut guard = self.inner.write().await;
+        guard.require_approval = require_approval;
+        let msg = ServerMsg::ModerationUpdated { require_approval };
+        guard.broadcast_controllers(&msg);
+        guard.broadcast_local_receivers(&msg);
+        require_approval
+    }
+
+    pub async fn rotate_pin(&self) -> (String, String) {
         let new_pin = Self::generate_pin();
+        let new_viewer_pin = Self::generate_distinct_pin(&new_pin);
         let mut guard = self.inner.write().await;
         guard.pin = new_pin.clone();
+        guard.viewer_pin = new_viewer_pin.clone();
         guard.auth_failures.clear();
 
-        if let Ok(payload) = serde_json::to_string(&ServerMsg::PinUpdated {
+        if let Ok(local_rx_payload) = serde_json::to_string(&ServerMsg::PinUpdated {
             pin: new_pin.clone(),
+            viewer_pin: None,
         }) {
             for r in guard.receivers.values().filter(|r| r.is_local) {
-                let _ = r.tx.try_send(payload.clone());
-            }
-            for tx in guard.controllers.values() {
-                let _ = tx.try_send(payload.clone());
+                let _ = r.tx.try_send(local_rx_payload.clone());
             }
         }
 
-        new_pin
+        if let Ok(ctrl_payload) = serde_json::to_string(&ServerMsg::PinUpdated {
+            pin: new_pin.clone(),
+            viewer_pin: Some(new_viewer_pin.clone()),
+        }) {
+            for tx in guard.controllers.values() {
+                let _ = tx.try_send(ctrl_payload.clone());
+            }
+        }
+
+        (new_pin, new_viewer_pin)
     }
 
     pub async fn allow_remote_receivers(&self) -> bool {
@@ -510,7 +588,9 @@ impl AppState {
         guard.controllers.insert(id, tx);
         ControllerWelcome {
             pin: guard.pin.clone(),
+            viewer_pin: guard.viewer_pin.clone(),
             locked: guard.locked,
+            require_approval: guard.require_approval,
             allow_remote_receivers: guard.allow_remote_receivers,
             remote_viewer_count: guard.remote_viewer_count(),
             presenters: guard.presenter_summaries(),
@@ -567,6 +647,7 @@ impl AppState {
                 ReceiverWelcome {
                     pin: pin_opt,
                     locked: guard.locked,
+                    require_approval: if is_local { guard.require_approval } else { false },
                     allow_remote_receivers: guard.allow_remote_receivers,
                     remote_viewer_count,
                     presenters,
@@ -664,7 +745,7 @@ impl AppState {
                 }
             }
 
-            let is_active = guard.active_presenter_id.is_none();
+            let is_active = !guard.require_approval && guard.active_presenter_id.is_none();
             if is_active {
                 guard.active_presenter_id = Some(id.clone());
             }
@@ -908,7 +989,9 @@ mod tests {
             vec![],
             "a".repeat(64),
             Some(pin.to_string()),
+            None,
             PathBuf::from("WallCast_Files_test"),
+            false,
             false,
             100 * 1024 * 1024,
             500 * 1024 * 1024,
@@ -973,13 +1056,122 @@ mod tests {
         let _ = rx_local.recv().await;
         let _ = rx_ctrl.recv().await;
 
-        let rotated = state.rotate_pin().await;
+        let (rotated, rotated_viewer) = state.rotate_pin().await;
         assert_eq!(rotated.len(), 6);
+        assert_eq!(rotated_viewer.len(), 6);
+        assert_ne!(rotated, rotated_viewer);
         assert!(state.verify_pin(&rotated).await);
 
-        assert!(rx_local.recv().await.unwrap().contains(&rotated));
-        assert!(rx_ctrl.recv().await.unwrap().contains(&rotated));
+        let local_msg = rx_local.recv().await.unwrap();
+        assert!(local_msg.contains(&rotated));
+        assert!(!local_msg.contains(&rotated_viewer));
+        let ctrl_msg = rx_ctrl.recv().await.unwrap();
+        assert!(ctrl_msg.contains(&rotated));
+        assert!(ctrl_msg.contains(&rotated_viewer));
         assert!(rx_remote.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn separate_presenter_and_viewer_pins_enforce_roles_and_share_lockout() {
+        let state = AppState::new(
+            8443,
+            8080,
+            vec![],
+            "a".repeat(64),
+            Some("111111".to_string()),
+            Some("222222".to_string()),
+            PathBuf::from("WallCast_Files_test"),
+            true,
+            false,
+            100 * 1024 * 1024,
+            500 * 1024 * 1024,
+            50,
+        );
+
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 88));
+        assert_eq!(
+            state.check_pin_for_role(ip, "222222", PinRole::Presenter).await,
+            PinCheckResult::Invalid
+        );
+        assert_eq!(
+            state.check_pin_for_role(ip, "222222", PinRole::Viewer).await,
+            PinCheckResult::Ok
+        );
+        assert_eq!(
+            state.check_pin_for_role(ip, "111111", PinRole::Viewer).await,
+            PinCheckResult::Ok
+        );
+        assert_eq!(
+            state.check_pin_for_role(ip, "111111", PinRole::Presenter).await,
+            PinCheckResult::Ok
+        );
+
+        // Passing same --viewer-pin as --pin automatically forces a distinct viewer PIN
+        let same_pin_state = AppState::new(
+            8443,
+            8080,
+            vec![],
+            "a".repeat(64),
+            Some("123456".to_string()),
+            Some("123456".to_string()),
+            PathBuf::from("WallCast_Files_test"),
+            false,
+            false,
+            1024,
+            2048,
+            5,
+        );
+        assert_ne!(same_pin_state.current_pin().await, same_pin_state.current_viewer_pin().await);
+
+        // Brute force failures share the single per-IP counter across roles
+        let attacker = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 77));
+        assert_eq!(
+            state.check_pin_for_role(attacker, "000001", PinRole::Viewer).await,
+            PinCheckResult::Invalid
+        );
+        assert_eq!(
+            state.check_pin_for_role(attacker, "000002", PinRole::Presenter).await,
+            PinCheckResult::Invalid
+        );
+        assert_eq!(
+            state.check_pin_for_role(attacker, "000003", PinRole::Viewer).await,
+            PinCheckResult::Invalid
+        );
+        assert_eq!(
+            state.check_pin_for_role(attacker, "000004", PinRole::Presenter).await,
+            PinCheckResult::Invalid
+        );
+        assert!(matches!(
+            state.check_pin_for_role(attacker, "000005", PinRole::Viewer).await,
+            PinCheckResult::LockedOut(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn moderation_mode_keeps_new_presenters_standby_until_selected() {
+        let state = test_state("123456");
+        let (tx_ctrl, mut rx_ctrl) = mpsc::channel(PEER_TX_CAPACITY);
+        state.register_controller("c-1".into(), tx_ctrl).await;
+
+        assert!(!state.require_approval().await);
+        assert!(state.set_require_approval(true).await);
+        assert!(rx_ctrl
+            .recv()
+            .await
+            .unwrap()
+            .contains("moderation_updated"));
+
+        let (p_tx, mut p_rx) = mpsc::channel(PEER_TX_CAPACITY);
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 30));
+        let (active, receivers) = state
+            .register_presenter("p-1".into(), "Tamu".into(), false, ip, p_tx)
+            .await
+            .unwrap();
+        assert!(!active);
+        assert!(receivers.is_empty());
+
+        assert!(state.select_presenter(Some("p-1")).await);
+        assert!(p_rx.recv().await.unwrap().contains("stream_activate"));
     }
 
     #[tokio::test]
@@ -1073,13 +1265,17 @@ mod tests {
 
         for _ in 0..4 {
             assert_eq!(
-                state.check_pin_for_ip(attacker, "000000").await,
+                state
+                    .check_pin_for_role(attacker, "000000", PinRole::Presenter)
+                    .await,
                 PinCheckResult::Invalid
             );
         }
 
         assert!(matches!(
-            state.check_pin_for_ip(attacker, "000000").await,
+            state
+                .check_pin_for_role(attacker, "000000", PinRole::Presenter)
+                .await,
             PinCheckResult::LockedOut(_)
         ));
     }
@@ -1158,7 +1354,9 @@ mod tests {
             vec![],
             "a".repeat(64),
             Some("111111".to_string()),
+            None,
             PathBuf::from("WallCast_Files_test"),
+            false,
             false,
             1000,
             1500,

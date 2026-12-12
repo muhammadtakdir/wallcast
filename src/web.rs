@@ -2,7 +2,7 @@ use crate::cert;
 use crate::files::{self, SharedFile};
 use crate::network::NetworkInterface;
 use crate::signaling;
-use crate::state::{AppState, PinCheckResult};
+use crate::state::{AppState, PinCheckResult, PinRole};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
@@ -39,7 +39,9 @@ struct InfoResponse {
     interfaces: Vec<NetworkInterface>,
     is_local: bool,
     local_token: Option<String>,
+    viewer_pin: Option<String>,
     locked: bool,
+    require_approval: bool,
     allow_remote_receivers: bool,
     remote_viewer_count: usize,
     cert_sha256: String,
@@ -62,9 +64,15 @@ struct SetRemoteViewersBody {
     allowed: bool,
 }
 
+#[derive(Deserialize)]
+struct SetModerationBody {
+    require_approval: bool,
+}
+
 #[derive(Serialize)]
 struct RotatePinResponse {
     pin: String,
+    viewer_pin: String,
 }
 
 #[derive(Serialize)]
@@ -92,6 +100,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/qr", get(api_qr))
         .route("/api/pin/rotate", post(api_pin_rotate))
         .route("/api/room/lock", post(api_set_lock))
+        .route("/api/room/moderation", post(api_set_moderation))
         .route("/api/room/remote-viewers", post(api_set_remote_viewers))
         .route("/api/files", get(api_list_files))
         .route(
@@ -367,6 +376,11 @@ async fn api_info(
     } else {
         0
     };
+    let viewer_pin = if is_local {
+        Some(state.current_viewer_pin().await)
+    } else {
+        None
+    };
 
     Json(InfoResponse {
         https_port: state.https_port,
@@ -378,7 +392,13 @@ async fn api_info(
         },
         is_local,
         local_token,
+        viewer_pin,
         locked: state.is_locked().await,
+        require_approval: if is_local {
+            state.require_approval().await
+        } else {
+            false
+        },
         allow_remote_receivers: state.allow_remote_receivers().await,
         remote_viewer_count,
         cert_sha256: state.cert_sha256.clone(),
@@ -464,8 +484,34 @@ async fn api_pin_rotate(
         return resp;
     }
 
-    let new_pin = state.rotate_pin().await;
-    (StatusCode::OK, Json(RotatePinResponse { pin: new_pin })).into_response()
+    let (new_pin, new_viewer_pin) = state.rotate_pin().await;
+    (
+        StatusCode::OK,
+        Json(RotatePinResponse {
+            pin: new_pin,
+            viewer_pin: new_viewer_pin,
+        }),
+    )
+        .into_response()
+}
+
+async fn api_set_moderation(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    uri: Uri,
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<SetModerationBody>,
+) -> Response {
+    if let Err(resp) = verify_local_admin(addr, &headers, &uri, &state) {
+        return resp;
+    }
+
+    let require_approval = state.set_require_approval(body.require_approval).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "require_approval": require_approval })),
+    )
+        .into_response()
 }
 
 async fn api_set_lock(
@@ -595,13 +641,13 @@ async fn api_upload_files(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
 
-    match state.check_pin_for_ip(addr.ip(), pin).await {
+    match state.check_pin_for_role(addr.ip(), pin, PinRole::Presenter).await {
         PinCheckResult::Ok => {}
         PinCheckResult::Invalid => {
             tracing::warn!("Rejected upload from {} due to invalid PIN", addr.ip());
             return (
                 StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "PIN salah. Periksa PIN 6 digit pada layar penerima." })),
+                Json(serde_json::json!({ "error": "PIN salah. Gunakan PIN Presenter 6 digit pada layar utama." })),
             )
                 .into_response();
         }
@@ -1105,7 +1151,9 @@ mod tests {
             }],
             cert_fp.clone(),
             Some("123456".into()),
+            None,
             std::path::PathBuf::from("WallCast_Files_test"),
+            false,
             false,
             100 * 1024 * 1024,
             500 * 1024 * 1024,

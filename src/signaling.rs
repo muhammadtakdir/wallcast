@@ -1,5 +1,5 @@
 use crate::files::SharedFile;
-use crate::state::{AppState, PeerTx, PinCheckResult, PresenterSummary, PEER_TX_CAPACITY};
+use crate::state::{AppState, PeerTx, PinCheckResult, PinRole, PresenterSummary, PEER_TX_CAPACITY};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -67,6 +67,7 @@ pub enum ServerMsg {
         peer_id: String,
         pin: Option<String>,
         locked: bool,
+        require_approval: bool,
         is_local: bool,
         allow_remote_receivers: bool,
         remote_viewer_count: usize,
@@ -76,7 +77,9 @@ pub enum ServerMsg {
     WelcomeController {
         peer_id: String,
         pin: String,
+        viewer_pin: String,
         locked: bool,
+        require_approval: bool,
         allow_remote_receivers: bool,
         remote_viewer_count: usize,
         presenters: Vec<PresenterSummary>,
@@ -116,9 +119,13 @@ pub enum ServerMsg {
     },
     PinUpdated {
         pin: String,
+        viewer_pin: Option<String>,
     },
     RoomLockUpdated {
         locked: bool,
+    },
+    ModerationUpdated {
+        require_approval: bool,
     },
     RemoteViewersUpdated {
         allowed: bool,
@@ -314,7 +321,9 @@ async fn handle_socket(
                             &ServerMsg::WelcomeController {
                                 peer_id,
                                 pin: welcome.pin,
+                                viewer_pin: welcome.viewer_pin,
                                 locked: welcome.locked,
+                                require_approval: welcome.require_approval,
                                 allow_remote_receivers: welcome.allow_remote_receivers,
                                 remote_viewer_count: welcome.remote_viewer_count,
                                 presenters: welcome.presenters,
@@ -356,7 +365,11 @@ async fn handle_socket(
                             }
 
                             match state
-                                .check_pin_for_ip(addr.ip(), pin.as_deref().unwrap_or(""))
+                                .check_pin_for_role(
+                                    addr.ip(),
+                                    pin.as_deref().unwrap_or(""),
+                                    PinRole::Viewer,
+                                )
                                 .await
                             {
                                 PinCheckResult::Ok => {}
@@ -364,7 +377,7 @@ async fn handle_socket(
                                     send_msg(
                                         &tx,
                                         &ServerMsg::AuthError {
-                                            message: "PIN salah. Periksa PIN 6 digit pada layar utama."
+                                            message: "PIN salah. Minta PIN Penonton 6 digit dari operator Command Center."
                                                 .to_string(),
                                         },
                                     );
@@ -395,6 +408,7 @@ async fn handle_socket(
                                         peer_id,
                                         pin: welcome.pin,
                                         locked: welcome.locked,
+                                        require_approval: welcome.require_approval,
                                         is_local,
                                         allow_remote_receivers: welcome.allow_remote_receivers,
                                         remote_viewer_count: welcome.remote_viewer_count,
@@ -424,7 +438,7 @@ async fn handle_socket(
                             continue;
                         }
 
-                        match state.check_pin_for_ip(addr.ip(), &pin).await {
+                        match state.check_pin_for_role(addr.ip(), &pin, PinRole::Presenter).await {
                             PinCheckResult::Ok => {}
                             PinCheckResult::Invalid => {
                                 tracing::warn!(
@@ -434,7 +448,7 @@ async fn handle_socket(
                                 send_msg(
                                     &tx,
                                     &ServerMsg::AuthError {
-                                        message: "PIN salah. Periksa PIN 6 digit pada layar penerima."
+                                        message: "PIN salah. Periksa PIN Presenter 6 digit pada layar utama."
                                             .to_string(),
                                     },
                                 );

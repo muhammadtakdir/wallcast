@@ -144,15 +144,17 @@ Catatan macOS:
 
 Untuk peserta rapat yang duduk jauh dari layar proyektor atau peserta di luar ruangan yang sedang membagikan kamera dan ingin memantau tampilan layar utama di perangkatnya sendiri:
 
-1. Di PC Command Center, operator mengaktifkan tombol **Penonton LAN** pada **Panel Operator** (`/control`) atau pada **Layar Utama** (`/receiver`), atau menjalankan server dengan opsi `--allow-remote-receivers`.
+1. Di PC Command Center, operator mengaktifkan tombol **Penonton LAN** pada **Panel Operator** (`/control`) atau pada **Layar Utama** (`/receiver`), atau menjalankan server dengan opsi `--allow-remote-receivers`. Setelah diaktifkan, **PIN Penonton LAN** (6 digit yang berbeda dari PIN Presenter) tampil khusus di **Panel Operator** (`/control`), tidak pernah ditampilkan di Layar Utama.
 2. Peserta membuka `https://<IP-SERVER>:8443/receiver` di browser ponsel, tablet, atau laptop (atau klik tautan **Buka Mode Penonton (/receiver)** di bagian bawah halaman presenter — bisa dibuka di tab terpisah sambil tetap berbagi kamera/slide).
-3. Masukkan **PIN 6 digit**, lalu klik **Tonton Layar Utama**.
-4. Mode Penonton LAN bersifat **read-only** (hanya menonton + kontrol mute/volume/fullscreen di perangkat sendiri; tidak menampilkan antrean presenter lain, thumbnail, atau file masuk, dan tidak bisa mengambil alih kontrol operator), dibatasi maksimal **8 penonton LAN bersamaan**, serta nonaktif secara default sampai diizinkan oleh operator. Jika operator mematikan **Penonton LAN**, seluruh penonton jarak jauh otomatis terputus.
+3. Masukkan **PIN Penonton 6 digit** dari operator (atau **PIN Presenter** bagi presenter yang ingin memantau layar), lalu klik **Tonton Layar Utama**.
+4. Mode Penonton LAN bersifat **read-only** (hanya menonton + kontrol mute/volume/fullscreen di perangkat sendiri; tidak bisa berbagi layar atau mengirim file, tidak menampilkan antrean presenter lain, thumbnail, atau file masuk, dan tidak bisa mengambil alih kontrol operator), dibatasi maksimal **8 penonton LAN bersamaan**, serta nonaktif secara default sampai diizinkan oleh operator. Jika operator mematikan **Penonton LAN**, seluruh penonton jarak jauh otomatis terputus.
 
 ## Fitur Keamanan Bawaan
 
 - **Pinning Sertifikat TLS (QR + TOFU) & Sidik Jari Visual**: QR Code di Layar Utama menyertakan sidik jari SHA-256 sertifikat server (`#fp=...`), sehingga aplikasi **WallCast Android** otomatis memverifikasi keaslian server sejak koneksi pertama. Jika alamat diketik manual, aplikasi memakai TOFU (*Trust On First Use*) dan akan menolak koneksi serta meminta konfirmasi dialog bila sertifikat berubah. Sidik jari pendek TLS (SHA-256) juga tampil di Layar Utama (`/receiver`), Panel Operator (`/control`), dan terminal server agar pengguna laptop yang menyalin tautan dapat mencocokkannya di detail sertifikat browser.
-- **Layar Penerima dan Panel Operator Khusus PC Utama**: Secara default, mode Layar Penerima (`/receiver`), Panel Operator (`/control`), dan daftar file masuk hanya dapat dibuka dari PC Command Center (`127.0.0.1`), sehingga perangkat lain di LAN tidak bisa mengintip PIN, melihat layar, atau mengunduh file milik peserta lain. Bila mode **Penonton LAN** diaktifkan oleh operator, perangkat di jaringan hanya dapat mengakses siaran layar secara read-only dengan PIN 6 digit (maksimal 8 perangkat) tanpa pernah menerima PIN, thumbnail antrean, daftar file, atau tombol kendali operator.
+- **Pemisahan PIN Presenter dan PIN Penonton LAN**: WallCast memisahkan **PIN Presenter** (untuk share layar dan kirim file, tampil di Layar Utama) dengan **PIN Penonton LAN** (read-only, hanya tampil di Panel Operator `/control` saat Penonton LAN diaktifkan). Pemegang PIN Penonton tidak dapat berbagi layar ataupun mengunggah file ke PC Command Center.
+- **Mode Moderasi Operator (`STANDBY` Awal)**: Operator dapat mengaktifkan tombol **Moderasi: Wajib Pilih (STANDBY)** di `/control` atau `/receiver` (maupun flag `--require-approval`) sehingga setiap presenter baru selalu masuk antrean `STANDBY` dan tidak langsung tampil ke layar utama sebelum dipilih oleh operator.
+- **Layar Penerima dan Panel Operator Khusus PC Utama**: Secara default, mode Layar Penerima (`/receiver`), Panel Operator (`/control`), dan daftar file masuk hanya dapat dibuka dari PC Command Center (`127.0.0.1`), sehingga perangkat lain di LAN tidak bisa mengintip PIN, melihat layar, atau mengunduh file milik peserta lain. Bila mode **Penonton LAN** diaktifkan oleh operator, perangkat di jaringan hanya dapat mengakses siaran layar secara read-only dengan PIN Penonton 6 digit (maksimal 8 perangkat) tanpa pernah menerima PIN, thumbnail antrean, daftar file, atau tombol kendali operator.
 - **Privasi Layar Besar**: Thumbnail presenter yang sedang mengantre serta daftar file masuk peserta hanya dikirim ke Panel Operator (`/control`), tidak pernah ditampilkan di Layar Utama (`/receiver`).
 - **Kunci Sesi (Session Lock)**: Operator dapat menekan **Kunci Sesi** untuk menghentikan sementara presenter baru maupun kiriman file saat presentasi penting sedang berlangsung.
 - **Filter File Berbahaya dan Protected View**: File program, skrip, pintasan Windows, serta file Office bermakro (`.exe`, `.bat`, `.ps1`, `.vbs`, `.lnk`, `.docm`, `.pptm`, `.xlsm`, dan sejenisnya) ditolak saat upload, dan file yang tersimpan diberi penanda keamanan Windows (`Zone.Identifier`) agar Office membukanya dalam mode Protected View.
@@ -183,10 +185,12 @@ wallcast.exe [OPSI]
 Opsi:
   --port <PORT>            Port HTTPS untuk presenter & WebRTC [default: 8443]
   --http-port <HTTP_PORT>  Port HTTP lokal untuk layar penerima [default: 8080]
-  --pin <PIN>              Tentukan PIN akses awal secara manual (default: 6 digit acak)
+  --pin <PIN>              Tentukan PIN presenter awal secara manual (default: 6 digit acak)
+  --viewer-pin <PIN>       Tentukan PIN penonton LAN awal secara manual (default: 6 digit acak berbeda)
   --no-open                Jangan otomatis membuka browser saat dijalankan
   --upload-dir <DIR>       Folder tujuan file kiriman peserta [default: Downloads\WallCast_Files]
-  --allow-remote-receivers Izinkan perangkat jaringan lain membuka Layar Penerima (dengan PIN)
+  --allow-remote-receivers Izinkan perangkat jaringan lain membuka Layar Penerima (dengan PIN Penonton)
+  --require-approval       Mode moderasi: setiap presenter baru selalu masuk STANDBY sampai dipilih operator
   --max-upload-mb <MB>     Batas maksimal ukuran per kiriman file dalam MB [default: 100]
   -h, --help               Tampilkan bantuan
 ```

@@ -3,12 +3,15 @@
   const wsStatusText = document.getElementById("wsStatusText");
   const controlBanner = document.getElementById("controlBanner");
   const pinDisplay = document.getElementById("pinDisplay");
+  const viewerPinBlock = document.getElementById("viewerPinBlock");
+  const viewerPinDisplay = document.getElementById("viewerPinDisplay");
   const ifaceSelect = document.getElementById("ifaceSelect");
   const presenterUrlEl = document.getElementById("presenterUrl");
   const tlsFpBadge = document.getElementById("tlsFpBadge");
   const copyUrlBtn = document.getElementById("copyUrlBtn");
   const rotatePinBtn = document.getElementById("rotatePinBtn");
   const lockRoomBtn = document.getElementById("lockRoomBtn");
+  const moderationBtn = document.getElementById("moderationBtn");
   const remoteViewersBtn = document.getElementById("remoteViewersBtn");
   const standbyAllBtn = document.getElementById("standbyAllBtn");
 
@@ -24,7 +27,9 @@
   let reconnectTimer = null;
   let httpsPort = 8443;
   let localToken = "";
+  let viewerPin = "";
   let roomLocked = false;
+  let requireApproval = false;
   let allowRemoteViewers = false;
   let remoteViewerCount = 0;
   let presenters = [];
@@ -60,6 +65,17 @@
     }
   }
 
+  function updateModerationButton() {
+    if (!moderationBtn) return;
+    if (requireApproval) {
+      moderationBtn.textContent = "🛡️ Moderasi: Wajib Pilih (STANDBY)";
+      moderationBtn.classList.add("btn-primary");
+    } else {
+      moderationBtn.textContent = "🛡️ Moderasi: Otomatis";
+      moderationBtn.classList.remove("btn-primary");
+    }
+  }
+
   function updateRemoteViewersButton() {
     if (!remoteViewersBtn) return;
     if (allowRemoteViewers) {
@@ -68,6 +84,12 @@
     } else {
       remoteViewersBtn.textContent = "👁️ Penonton LAN: Nonaktif";
       remoteViewersBtn.classList.remove("btn-primary");
+    }
+    if (viewerPinBlock) {
+      viewerPinBlock.classList.toggle("hidden", !allowRemoteViewers);
+    }
+    if (viewerPinDisplay && viewerPin) {
+      viewerPinDisplay.textContent = viewerPin;
     }
   }
 
@@ -313,7 +335,11 @@
       if (!res.ok) return;
       const data = await res.json();
       localToken = data.local_token || "";
+      if (data.viewer_pin) {
+        viewerPin = data.viewer_pin;
+      }
       roomLocked = Boolean(data.locked);
+      requireApproval = Boolean(data.require_approval);
       allowRemoteViewers = Boolean(data.allow_remote_receivers);
       remoteViewerCount = Number(data.remote_viewer_count) || 0;
       if (tlsFpBadge && data.cert_short_fp) {
@@ -322,6 +348,7 @@
         tlsFpBadge.classList.remove("hidden");
       }
       updateLockButton();
+      updateModerationButton();
       updateRemoteViewersButton();
       httpsPort = data.https_port || 8443;
       const interfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
@@ -380,6 +407,10 @@
       }
       const data = await res.json();
       pinDisplay.textContent = data.pin;
+      if (data.viewer_pin) {
+        viewerPin = data.viewer_pin;
+        if (viewerPinDisplay) viewerPinDisplay.textContent = data.viewer_pin;
+      }
       hideBanner();
     } catch {
       showBanner("Tidak dapat menghubungi server untuk mengganti PIN.", "error");
@@ -411,6 +442,29 @@
     }
   });
 
+  moderationBtn.addEventListener("click", async () => {
+    moderationBtn.disabled = true;
+    try {
+      const res = await fetch("/api/room/moderation", {
+        method: "POST",
+        headers: localAdminHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ require_approval: !requireApproval }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showBanner(err.error || "Gagal mengubah mode moderasi.", "error");
+        return;
+      }
+      const data = await res.json();
+      requireApproval = Boolean(data.require_approval);
+      updateModerationButton();
+    } catch {
+      showBanner("Tidak dapat menghubungi server untuk mengubah mode moderasi.", "error");
+    } finally {
+      moderationBtn.disabled = false;
+    }
+  });
+
   remoteViewersBtn.addEventListener("click", async () => {
     remoteViewersBtn.disabled = true;
     try {
@@ -430,7 +484,7 @@
       updateRemoteViewersButton();
       if (allowRemoteViewers) {
         showBanner(
-          `Mode Penonton LAN aktif. Peserta dapat membuka ${presenterUrlEl.textContent}/receiver dan memasukkan PIN 6 digit.`,
+          `Mode Penonton LAN aktif. Bagikan PIN Penonton (${viewerPin || "lihat di atas"}) dan tautan ${presenterUrlEl.textContent}/receiver kepada peserta.`,
           "info"
         );
       } else {
@@ -509,10 +563,15 @@
       switch (msg.type) {
         case "welcome_controller":
           pinDisplay.textContent = msg.pin || "------";
+          if (msg.viewer_pin) {
+            viewerPin = msg.viewer_pin;
+          }
           roomLocked = Boolean(msg.locked);
+          requireApproval = Boolean(msg.require_approval);
           allowRemoteViewers = Boolean(msg.allow_remote_receivers);
           remoteViewerCount = Number(msg.remote_viewer_count) || 0;
           updateLockButton();
+          updateModerationButton();
           updateRemoteViewersButton();
           presenters = Array.isArray(msg.presenters) ? msg.presenters : [];
           activePresenterId = msg.active_presenter_id || null;
@@ -532,11 +591,20 @@
 
         case "pin_updated":
           pinDisplay.textContent = msg.pin;
+          if (msg.viewer_pin) {
+            viewerPin = msg.viewer_pin;
+            if (viewerPinDisplay) viewerPinDisplay.textContent = msg.viewer_pin;
+          }
           break;
 
         case "room_lock_updated":
           roomLocked = Boolean(msg.locked);
           updateLockButton();
+          break;
+
+        case "moderation_updated":
+          requireApproval = Boolean(msg.require_approval);
+          updateModerationButton();
           break;
 
         case "remote_viewers_updated":
