@@ -43,7 +43,7 @@ class SignalingClient(
     interface Listener {
         fun onSocketConnected()
         fun onEvent(event: ServerEvent)
-        fun onDisconnected(reason: String?)
+        fun onDisconnected(reason: String?, cause: Throwable? = null)
     }
 
     private var webSocket: WebSocket? = null
@@ -83,7 +83,7 @@ class SignalingClient(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 stopPingLoop()
                 if (!closedByClient) {
-                    listener.onDisconnected(t.message ?: "Gagal terhubung ke server WallCast.")
+                    listener.onDisconnected(t.message ?: "Gagal terhubung ke server WallCast.", t)
                 }
             }
         })

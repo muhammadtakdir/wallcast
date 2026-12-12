@@ -148,6 +148,36 @@ pub fn load_or_generate_tls_pem(lan_ips: &[String]) -> Result<(Vec<u8>, Vec<u8>)
     Ok((cert_pem, key_pem))
 }
 
+pub fn cert_fingerprint_sha256(cert_pem: &[u8]) -> Result<String, String> {
+    let parsed =
+        pem::parse(cert_pem).map_err(|e| format!("Gagal membaca sertifikat PEM: {e}"))?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, parsed.contents());
+    let mut hex = String::with_capacity(64);
+    for b in digest.as_ref() {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Ok(hex)
+}
+
+pub fn format_short_fingerprint(sha256_hex: &str) -> String {
+    let clean: String = sha256_hex
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(16)
+        .collect();
+    if clean.is_empty() {
+        return String::new();
+    }
+    clean
+        .as_bytes()
+        .chunks(2)
+        .filter_map(|c| std::str::from_utf8(c).ok())
+        .map(|pair| pair.to_ascii_uppercase())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +215,20 @@ mod tests {
         assert!(try_load_cached(&dir, "localhost\n127.0.0.1").is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn computes_consistent_sha256_fingerprint_from_pem() {
+        let sans = build_san_list(&["192.168.10.20".to_string()]);
+        let (cert, _) = generate_tls_pem(&sans).unwrap();
+        let fp1 = cert_fingerprint_sha256(&cert).expect("fp1");
+        let fp2 = cert_fingerprint_sha256(&cert).expect("fp2");
+        assert_eq!(fp1, fp2);
+        assert_eq!(fp1.len(), 64);
+        assert!(fp1.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+
+        let short_fp = format_short_fingerprint(&fp1);
+        assert_eq!(short_fp.len(), 23); // 8 byte pairs + 7 colons
+        assert!(short_fp.contains(':'));
     }
 }

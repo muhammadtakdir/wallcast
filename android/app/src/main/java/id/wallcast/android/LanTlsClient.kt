@@ -10,10 +10,20 @@ import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
+class CertPinMismatchException(
+    val hostPort: String,
+    val expectedSha256: String,
+    val actualSha256: String,
+    val fromQrOrLink: Boolean,
+) : CertificateException(
+    "Sidik jari sertifikat TLS $hostPort tidak cocok."
+)
+
 object LanTlsClient {
     fun buildHttpClient(
         endpoint: ServerEndpoint,
-        onCertFingerprint: (String) -> Unit,
+        storedPinSha256: String?,
+        onCertVerified: (fullSha256: String, isFirstUse: Boolean) -> Unit,
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -31,7 +41,18 @@ object LanTlsClient {
                 val leaf = chain?.firstOrNull()
                     ?: throw CertificateException("Server LAN tidak mengirimkan sertifikat TLS.")
                 leaf.checkValidity()
-                onCertFingerprint(shortSha256(leaf))
+                val actualSha = fullSha256(leaf)
+
+                when (val outcome = CertPinVerifier.evaluate(actualSha, endpoint.expectedCertSha256, storedPinSha256)) {
+                    is PinCheckOutcome.Matched -> onCertVerified(outcome.sha256Hex, false)
+                    is PinCheckOutcome.FirstUseTrusted -> onCertVerified(outcome.sha256Hex, true)
+                    is PinCheckOutcome.Mismatch -> throw CertPinMismatchException(
+                        hostPort = endpoint.hostPortKey,
+                        expectedSha256 = outcome.expectedSha256,
+                        actualSha256 = outcome.actualSha256,
+                        fromQrOrLink = outcome.fromQrOrLink,
+                    )
+                }
             }
 
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
@@ -50,8 +71,8 @@ object LanTlsClient {
             .build()
     }
 
-    private fun shortSha256(cert: X509Certificate): String {
+    private fun fullSha256(cert: X509Certificate): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-        return digest.take(8).joinToString(":") { "%02X".format(it) }
+        return digest.joinToString("") { "%02x".format(it) }
     }
 }

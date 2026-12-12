@@ -21,6 +21,7 @@
   const ifaceSelect = document.getElementById("ifaceSelect");
   const presenterUrlEl = document.getElementById("presenterUrl");
   const copyUrlBtn = document.getElementById("copyUrlBtn");
+  const tlsFpDisplay = document.getElementById("tlsFpDisplay");
   const pinDisplay = document.getElementById("pinDisplay");
   const rotatePinBtn = document.getElementById("rotatePinBtn");
   const lockRoomBtn = document.getElementById("lockRoomBtn");
@@ -60,6 +61,8 @@
   let roomLocked = false;
   let allowRemoteViewers = false;
   let remoteViewerCount = 0;
+  let certSha256 = "";
+  let certShortFp = "";
   let remotePin = "";
   let remoteConnected = false;
   let remoteManualLeave = false;
@@ -191,9 +194,15 @@
   }
 
   function updatePresenterUrl(ip) {
-    const url = `https://${ip}:${httpsPort}`;
-    presenterUrlEl.textContent = url;
-    qrImage.src = `/api/qr?url=${encodeURIComponent(url)}`;
+    const baseUrl = `https://${ip}:${httpsPort}`;
+    presenterUrlEl.textContent = baseUrl;
+    const qrUrl = certSha256 ? `${baseUrl}/#fp=${certSha256}` : baseUrl;
+    qrImage.src = `/api/qr?url=${encodeURIComponent(qrUrl)}`;
+    if (tlsFpDisplay && certShortFp) {
+      tlsFpDisplay.textContent = `Sidik Jari TLS: ${certShortFp}`;
+      tlsFpDisplay.title = `SHA-256: ${certSha256}`;
+      tlsFpDisplay.classList.remove("hidden");
+    }
   }
 
   async function loadServerInfo() {
@@ -206,6 +215,8 @@
       roomLocked = Boolean(data.locked);
       allowRemoteViewers = Boolean(data.allow_remote_receivers);
       remoteViewerCount = Number(data.remote_viewer_count) || 0;
+      certSha256 = typeof data.cert_sha256 === "string" ? data.cert_sha256 : "";
+      certShortFp = typeof data.cert_short_fp === "string" ? data.cert_short_fp : "";
       updateLocalControlsVisibility();
       httpsPort = data.https_port || 8443;
 

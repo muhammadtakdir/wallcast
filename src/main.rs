@@ -121,6 +121,7 @@ fn print_startup_banner(
     interfaces: &[network::NetworkInterface],
     https_port: u16,
     pin: &str,
+    cert_sha256: &str,
     upload_dir: &std::path::Path,
 ) {
     println!("==============================================================");
@@ -145,6 +146,11 @@ fn print_startup_banner(
         }
     }
     println!("  PIN Akses (6 digit)     : {pin}");
+    println!(
+        "  Sidik Jari TLS (SHA-256): {}",
+        cert::format_short_fingerprint(cert_sha256)
+    );
+    println!("  SHA-256 Penuh           : {cert_sha256}");
     println!("  Folder File Masuk       : {}", upload_dir.display());
     println!("  Keamanan                : Rate-limit PIN + Drop-box privat + Lock sesi");
     println!("--------------------------------------------------------------");
@@ -181,6 +187,14 @@ async fn main() {
         }
     };
 
+    let cert_sha256 = match cert::cert_fingerprint_sha256(&cert_pem) {
+        Ok(fp) => fp,
+        Err(err) => {
+            eprintln!("Gagal menghitung sidik jari sertifikat TLS: {err}");
+            std::process::exit(1);
+        }
+    };
+
     let tls_config = match RustlsConfig::from_pem(cert_pem, key_pem).await {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -195,6 +209,7 @@ async fn main() {
         cli.port,
         cli.http_port,
         interfaces.clone(),
+        cert_sha256.clone(),
         cli.pin,
         upload_dir.clone(),
         cli.allow_remote_receivers,
@@ -254,7 +269,14 @@ async fn main() {
         }
     };
 
-    print_startup_banner(&receiver_url, &interfaces, cli.port, &initial_pin, &upload_dir);
+    print_startup_banner(
+        &receiver_url,
+        &interfaces,
+        cli.port,
+        &initial_pin,
+        &cert_sha256,
+        &upload_dir,
+    );
 
     if !cli.no_open {
         let open_url = receiver_url.clone();

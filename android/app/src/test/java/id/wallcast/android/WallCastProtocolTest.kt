@@ -27,9 +27,51 @@ class WallCastProtocolTest {
         assertEquals(9443, ep3.port)
         assertEquals("wss://172.16.4.9:9443/ws", ep3.wsUrl)
         assertTrue(ep3.isPrivateLan)
+        assertEquals(null, ep3.expectedCertSha256)
+
+        val validFp = "a".repeat(64)
+        val ep4 = WallCastUrl.parseServerUrl("https://192.168.1.10:8443/#fp=$validFp").getOrThrow()
+        assertEquals(validFp, ep4.expectedCertSha256)
+        assertEquals("192.168.1.10:8443", ep4.hostPortKey)
+
+        val epInvalidFp = WallCastUrl.parseServerUrl("https://192.168.1.10:8443/#fp=nothex").getOrThrow()
+        assertEquals(null, epInvalidFp.expectedCertSha256)
+
+        assertEquals(
+            "EC:B9:06:8D:05:69:4E:8D",
+            WallCastUrl.formatShortFingerprint(
+                "ecb9068d05694e8d22737b15fc6af3c1669a64bbfb5858a9c40ba7dea0e92f28"
+            )
+        )
 
         assertTrue(WallCastUrl.parseServerUrl("").isFailure)
         assertTrue(WallCastUrl.parseServerUrl("https://").isFailure)
+    }
+
+    @Test
+    fun certPinVerifier_enforcesQrPinAndTofuRules() {
+        val fpA = "a".repeat(64)
+        val fpB = "b".repeat(64)
+        val fpAUpper = "A".repeat(64)
+
+        val qrMatch = CertPinVerifier.evaluate(fpA, fpAUpper, fpB)
+        assertTrue(qrMatch is PinCheckOutcome.Matched)
+
+        val qrMismatch = CertPinVerifier.evaluate(fpB, fpA, null) as PinCheckOutcome.Mismatch
+        assertTrue(qrMismatch.fromQrOrLink)
+        assertEquals(fpA, qrMismatch.expectedSha256)
+        assertEquals(fpB, qrMismatch.actualSha256)
+
+        val storedMatch = CertPinVerifier.evaluate(fpB, null, fpB)
+        assertTrue(storedMatch is PinCheckOutcome.Matched)
+
+        val storedMismatch = CertPinVerifier.evaluate(fpA, null, fpB) as PinCheckOutcome.Mismatch
+        assertFalse(storedMismatch.fromQrOrLink)
+        assertEquals(fpB, storedMismatch.expectedSha256)
+        assertEquals(fpA, storedMismatch.actualSha256)
+
+        val tofu = CertPinVerifier.evaluate(fpA, null, null)
+        assertTrue(tofu is PinCheckOutcome.FirstUseTrusted)
     }
 
     @Test

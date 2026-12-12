@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
@@ -36,10 +37,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var viewerCountText: TextView
     private lateinit var tlsFingerprintText: TextView
     private lateinit var actionBtn: Button
+    private lateinit var forgetCertsBtn: Button
+    private lateinit var certPinStore: CertPinStore
 
     private var pendingStart: PendingStart? = null
+    private var qrPinnedHostPort: String? = null
+    private var qrPinnedSha256: String? = null
+    private var mismatchDialog: AlertDialog? = null
 
     private data class PendingStart(
+        val connectUrl: String,
         val endpoint: ServerEndpoint,
         val pin: String,
         val name: String,
@@ -50,7 +57,19 @@ class MainActivity : AppCompatActivity() {
         val raw = result.contents?.trim() ?: return@registerForActivityResult
         WallCastUrl.parseServerUrl(raw).onSuccess { ep ->
             serverUrlInput.setText(ep.displayUrl)
-            showAlert("Alamat server terisi dari QR: ${ep.displayUrl}", isError = false)
+            val fp = ep.expectedCertSha256
+            if (fp != null) {
+                qrPinnedHostPort = ep.hostPortKey
+                qrPinnedSha256 = fp
+                showAlert(
+                    "Alamat & pin TLS terverifikasi dari QR: ${WallCastUrl.formatShortFingerprint(fp)}",
+                    isError = false,
+                )
+            } else {
+                qrPinnedHostPort = null
+                qrPinnedSha256 = null
+                showAlert("Alamat server terisi dari QR: ${ep.displayUrl}", isError = false)
+            }
             pinInput.requestFocus()
         }.onFailure {
             serverUrlInput.setText(raw)
@@ -75,7 +94,7 @@ class MainActivity : AppCompatActivity() {
 
         val serviceIntent = ScreenShareService.createStartIntent(
             context = this,
-            serverUrl = pending.endpoint.displayUrl,
+            serverUrl = pending.connectUrl,
             pin = pending.pin,
             name = pending.name,
             highQuality = pending.highQuality,
@@ -107,8 +126,11 @@ class MainActivity : AppCompatActivity() {
         viewerCountText = findViewById(R.id.viewerCountText)
         tlsFingerprintText = findViewById(R.id.tlsFingerprintText)
         actionBtn = findViewById(R.id.actionBtn)
+        forgetCertsBtn = findViewById(R.id.forgetCertsBtn)
+        certPinStore = CertPinStore(this)
 
         loadPrefs()
+        updateForgetCertsButton(isActive = false)
 
         scanQrBtn.setOnClickListener {
             val opts = ScanOptions().apply {
@@ -127,6 +149,14 @@ class MainActivity : AppCompatActivity() {
                 beginShareFlow()
             }
         }
+
+        forgetCertsBtn.setOnClickListener {
+            certPinStore.clearAllPins()
+            qrPinnedHostPort = null
+            qrPinnedSha256 = null
+            updateForgetCertsButton(isActive = ShareStateBus.current.status != ShareStatus.IDLE)
+            showAlert("Semua pin sertifikat TLS tersimpan telah dihapus.", isError = false)
+        }
     }
 
     override fun onStart() {
@@ -136,6 +166,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         ShareStateBus.unsubscribe(stateListener)
+        mismatchDialog?.dismiss()
+        mismatchDialog = null
         super.onStop()
     }
 
@@ -177,7 +209,18 @@ class MainActivity : AppCompatActivity() {
         savePrefs(endpoint, name, highQuality)
         alertText.visibility = View.GONE
 
-        pendingStart = PendingStart(endpoint, pin, name, highQuality)
+        val effectiveFp = endpoint.expectedCertSha256 ?: if (endpoint.hostPortKey == qrPinnedHostPort) {
+            qrPinnedSha256
+        } else {
+            null
+        }
+        val connectUrl = if (effectiveFp != null) {
+            "${endpoint.displayUrl}/#fp=$effectiveFp"
+        } else {
+            endpoint.displayUrl
+        }
+
+        pendingStart = PendingStart(connectUrl, endpoint, pin, name, highQuality)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -255,6 +298,59 @@ class MainActivity : AppCompatActivity() {
         if (!snap.bannerMessage.isNullOrBlank()) {
             showAlert(snap.bannerMessage, snap.bannerIsError)
         }
+
+        updateForgetCertsButton(isActive)
+
+        val mismatch = snap.certMismatch
+        if (mismatch != null) {
+            ShareStateBus.clearCertMismatch()
+            showCertMismatchDialog(mismatch)
+        }
+    }
+
+    private fun updateForgetCertsButton(isActive: Boolean) {
+        val pinCount = certPinStore.count()
+        if (!isActive && pinCount > 0) {
+            forgetCertsBtn.text = "${getString(R.string.btn_forget_certs)} ($pinCount)"
+            forgetCertsBtn.visibility = View.VISIBLE
+        } else {
+            forgetCertsBtn.visibility = View.GONE
+        }
+    }
+
+    private fun showCertMismatchDialog(mismatch: CertMismatchPrompt) {
+        mismatchDialog?.dismiss()
+        val expectedShort = WallCastUrl.formatShortFingerprint(mismatch.expectedSha256)
+        val actualShort = WallCastUrl.formatShortFingerprint(mismatch.actualSha256)
+        val sourceLabel = if (mismatch.fromQrOrLink) {
+            "QR Code / tautan"
+        } else {
+            "sertifikat tersimpan (TOFU)"
+        }
+        val body = buildString {
+            append("Sertifikat TLS server ${mismatch.hostPort} tidak cocok dengan $sourceLabel.\n\n")
+            append("Diharapkan:\n$expectedShort\n${mismatch.expectedSha256}\n\n")
+            append("Diterima dari jaringan:\n$actualShort\n${mismatch.actualSha256}\n\n")
+            append("Bila Anda tidak memindahkan server atau memperbarui sertifikat di PC Command Center, jangan lanjutkan karena berisiko penyadapan (MITM).")
+        }
+
+        mismatchDialog = AlertDialog.Builder(this)
+            .setTitle("Sertifikat TLS Server Berubah")
+            .setMessage(body)
+            .setNegativeButton("Tolak", null)
+            .setPositiveButton("Percaya Sertifikat Baru") { _, _ ->
+                certPinStore.savePin(mismatch.hostPort, mismatch.actualSha256)
+                if (qrPinnedHostPort == mismatch.hostPort) {
+                    qrPinnedHostPort = null
+                    qrPinnedSha256 = null
+                }
+                updateForgetCertsButton(isActive = false)
+                showAlert(
+                    "Sertifikat baru dipercaya ($actualShort). Ketuk Mulai Share Layar Penuh untuk menyambung ulang.",
+                    isError = false,
+                )
+            }
+            .show()
     }
 
     companion object {

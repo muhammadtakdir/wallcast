@@ -18,6 +18,7 @@
     <string name="quality_1080p">Tajam (1080p · Teks Jelas)</string>
     <string name="btn_start_share">Mulai Share Layar Penuh</string>
     <string name="btn_stop_share">Berhenti Share Layar</string>
+    <string name="btn_forget_certs">Lupakan Sertifikat Tersimpan</string>
     <string name="active_tip">Anda dapat langsung berpindah ke Termux, browser, atau aplikasi lain sekarang — tampilan layar HP tetap mengalir ke PC Command Center.</string>
     <string name="notif_channel_name">WallCast Screen Share</string>
     <string name="notif_title">WallCast sedang berbagi layar</string>

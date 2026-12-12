@@ -1,3 +1,4 @@
+use crate::cert;
 use crate::files::{self, SharedFile};
 use crate::network::NetworkInterface;
 use crate::signaling;
@@ -41,6 +42,8 @@ struct InfoResponse {
     locked: bool,
     allow_remote_receivers: bool,
     remote_viewer_count: usize,
+    cert_sha256: String,
+    cert_short_fp: String,
     max_upload_mb: u64,
 }
 
@@ -378,6 +381,8 @@ async fn api_info(
         locked: state.is_locked().await,
         allow_remote_receivers: state.allow_remote_receivers().await,
         remote_viewer_count,
+        cert_sha256: state.cert_sha256.clone(),
+        cert_short_fp: cert::format_short_fingerprint(&state.cert_sha256),
         max_upload_mb: (state.max_upload_bytes / (1024 * 1024)).max(1),
     })
 }
@@ -402,21 +407,31 @@ pub fn render_qr_svg(url: &str) -> Result<String, String> {
 
 pub fn is_allowed_qr_url(url: &str, state: &AppState) -> bool {
     let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
+    if trimmed.is_empty() || trimmed.len() > 256 {
         return false;
     }
 
+    let (base, fragment) = match trimmed.split_once('#') {
+        Some((b, f)) => (b.strip_suffix('/').unwrap_or(b), Some(f)),
+        None => (trimmed, None),
+    };
+
     let port = state.https_port;
-    if trimmed == format!("https://127.0.0.1:{port}")
-        || trimmed == format!("https://localhost:{port}")
-    {
-        return true;
+    let allowed_host = base == format!("https://127.0.0.1:{port}")
+        || base == format!("https://localhost:{port}")
+        || state
+            .interfaces
+            .iter()
+            .any(|iface| base == format!("https://{}:{port}", iface.ip));
+
+    if !allowed_host {
+        return false;
     }
 
-    state
-        .interfaces
-        .iter()
-        .any(|iface| trimmed == format!("https://{}:{port}", iface.ip))
+    match fragment {
+        Some(frag) => frag == format!("fp={}", state.cert_sha256),
+        None => true,
+    }
 }
 
 async fn api_qr(State(state): State<Arc<AppState>>, Query(query): Query<QrQuery>) -> Response {
@@ -1079,6 +1094,7 @@ mod tests {
 
     #[test]
     fn validates_qr_urls_and_loopback_hosts() {
+        let cert_fp = "a".repeat(64);
         let state = AppState::new(
             8443,
             8080,
@@ -1087,6 +1103,7 @@ mod tests {
                 ip: "192.168.1.10".into(),
                 score: 400,
             }],
+            cert_fp.clone(),
             Some("123456".into()),
             std::path::PathBuf::from("WallCast_Files_test"),
             false,
@@ -1097,6 +1114,26 @@ mod tests {
 
         assert!(is_allowed_qr_url("https://192.168.1.10:8443", &state));
         assert!(is_allowed_qr_url("https://127.0.0.1:8443", &state));
+        assert!(is_allowed_qr_url(
+            &format!("https://192.168.1.10:8443/#fp={cert_fp}"),
+            &state
+        ));
+        assert!(is_allowed_qr_url(
+            &format!("https://192.168.1.10:8443#fp={cert_fp}"),
+            &state
+        ));
+        assert!(!is_allowed_qr_url(
+            &format!("https://192.168.1.10:8443/#fp={}", "b".repeat(64)),
+            &state
+        ));
+        assert!(!is_allowed_qr_url(
+            &format!("https://phishing.example/#fp={cert_fp}"),
+            &state
+        ));
+        assert!(!is_allowed_qr_url(
+            &format!("https://192.168.1.10:8443/evil#fp={cert_fp}"),
+            &state
+        ));
         assert!(!is_allowed_qr_url("https://phishing.example", &state));
         assert!(!is_allowed_qr_url("https://192.168.1.10:8443/evil", &state));
 

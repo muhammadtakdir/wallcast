@@ -5,6 +5,7 @@
   const pinDisplay = document.getElementById("pinDisplay");
   const ifaceSelect = document.getElementById("ifaceSelect");
   const presenterUrlEl = document.getElementById("presenterUrl");
+  const tlsFpBadge = document.getElementById("tlsFpBadge");
   const copyUrlBtn = document.getElementById("copyUrlBtn");
   const rotatePinBtn = document.getElementById("rotatePinBtn");
   const lockRoomBtn = document.getElementById("lockRoomBtn");
@@ -315,6 +316,11 @@
       roomLocked = Boolean(data.locked);
       allowRemoteViewers = Boolean(data.allow_remote_receivers);
       remoteViewerCount = Number(data.remote_viewer_count) || 0;
+      if (tlsFpBadge && data.cert_short_fp) {
+        tlsFpBadge.textContent = `TLS: ${data.cert_short_fp}`;
+        tlsFpBadge.title = data.cert_sha256 ? `SHA-256: ${data.cert_sha256}` : "";
+        tlsFpBadge.classList.remove("hidden");
+      }
       updateLockButton();
       updateRemoteViewersButton();
       httpsPort = data.https_port || 8443;

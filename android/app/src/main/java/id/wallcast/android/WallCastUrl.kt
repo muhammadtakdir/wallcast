@@ -12,10 +12,15 @@ data class ServerEndpoint(
     val originUrl: String,
     val displayUrl: String,
     val isPrivateLan: Boolean,
-)
+    val expectedCertSha256: String? = null,
+) {
+    val hostPortKey: String
+        get() = "$host:$port"
+}
 
 object WallCastUrl {
     const val DEFAULT_HTTPS_PORT = 8443
+    private val HEX64_REGEX = Regex("^[0-9a-f]{64}$")
 
     fun parseServerUrl(raw: String): Result<ServerEndpoint> {
         val trimmed = raw.trim()
@@ -48,6 +53,7 @@ object WallCastUrl {
         }
 
         val authority = "$host:$port"
+        val pinnedSha256 = extractFingerprintFromFragment(uri.rawFragment)
         return Result.success(
             ServerEndpoint(
                 host = host,
@@ -56,12 +62,36 @@ object WallCastUrl {
                 originUrl = "https://$authority",
                 displayUrl = "https://$authority",
                 isPrivateLan = isPrivateLanHost(host),
+                expectedCertSha256 = pinnedSha256,
             )
         )
     }
 
+    fun extractFingerprintFromFragment(fragment: String?): String? {
+        if (fragment.isNullOrBlank()) return null
+        for (part in fragment.split('&')) {
+            val idx = part.indexOf('=')
+            if (idx <= 0) continue
+            val key = part.substring(0, idx).trim().lowercase()
+            if (key == "fp") {
+                val value = part.substring(idx + 1).trim().lowercase()
+                if (HEX64_REGEX.matches(value)) {
+                    return value
+                }
+            }
+        }
+        return null
+    }
+
+    fun formatShortFingerprint(sha256Hex: String): String {
+        val hex = sha256Hex.trim().lowercase().filter { it in '0'..'9' || it in 'a'..'f' }
+        val first16 = hex.take(16)
+        if (first16.isEmpty()) return ""
+        return first16.chunked(2).joinToString(":") { it.uppercase() }
+    }
+
     /**
-     * Only private RFC1918 LAN IPv4s and loopback are eligible for self-signed certificate bypass.
+     * Only private RFC1918 LAN IPv4s and loopback are eligible for self-signed certificate pinning.
      */
     fun isPrivateLanHost(host: String): Boolean {
         val clean = host.trim().lowercase()

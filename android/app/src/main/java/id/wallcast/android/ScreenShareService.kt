@@ -237,8 +237,12 @@ class ScreenShareService : Service() {
         }
         webRtcController = controller
 
-        val httpClient = LanTlsClient.buildHttpClient(endpoint) { fp ->
-            ShareStateBus.update { it.copy(tlsFingerprint = fp) }
+        val pinStore = CertPinStore(applicationContext)
+        val storedPin = pinStore.getPin(endpoint.hostPortKey)
+        val httpClient = LanTlsClient.buildHttpClient(endpoint, storedPin) { fullSha, _ ->
+            pinStore.savePin(endpoint.hostPortKey, fullSha)
+            val shortFp = WallCastUrl.formatShortFingerprint(fullSha)
+            ShareStateBus.update { it.copy(tlsFingerprint = shortFp) }
         }
 
         val client = SignalingClient(
@@ -317,12 +321,27 @@ class ScreenShareService : Service() {
                     }
                 }
 
-                override fun onDisconnected(reason: String?) {
-                    stopSharing(
-                        notifyServer = false,
-                        bannerMsg = reason ?: "Koneksi ke server terputus.",
-                        isError = true,
-                    )
+                override fun onDisconnected(reason: String?, cause: Throwable?) {
+                    val mismatch = findCertMismatch(cause)
+                    if (mismatch != null) {
+                        stopSharing(
+                            notifyServer = false,
+                            bannerMsg = "Peringatan keamanan: sidik jari sertifikat TLS server ${mismatch.hostPort} berbeda dari yang diharapkan.",
+                            isError = true,
+                            certMismatch = CertMismatchPrompt(
+                                hostPort = mismatch.hostPort,
+                                expectedSha256 = mismatch.expectedSha256,
+                                actualSha256 = mismatch.actualSha256,
+                                fromQrOrLink = mismatch.fromQrOrLink,
+                            ),
+                        )
+                    } else {
+                        stopSharing(
+                            notifyServer = false,
+                            bannerMsg = reason ?: "Koneksi ke server terputus.",
+                            isError = true,
+                        )
+                    }
                 }
             },
         )
@@ -338,7 +357,23 @@ class ScreenShareService : Service() {
         webRtcController = null
     }
 
-    private fun stopSharing(notifyServer: Boolean, bannerMsg: String?, isError: Boolean) {
+    private fun findCertMismatch(cause: Throwable?): CertPinMismatchException? {
+        var cur = cause
+        var depth = 0
+        while (cur != null && depth < 10) {
+            if (cur is CertPinMismatchException) return cur
+            cur = cur.cause
+            depth++
+        }
+        return null
+    }
+
+    private fun stopSharing(
+        notifyServer: Boolean,
+        bannerMsg: String?,
+        isError: Boolean,
+        certMismatch: CertMismatchPrompt? = null,
+    ) {
         teardownSession(notifyServer)
         ShareStateBus.update {
             ShareUiSnapshot(
@@ -348,6 +383,7 @@ class ScreenShareService : Service() {
                 tlsFingerprint = "",
                 bannerMessage = bannerMsg,
                 bannerIsError = isError,
+                certMismatch = certMismatch,
             )
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

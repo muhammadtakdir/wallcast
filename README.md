@@ -63,8 +63,8 @@ Jika peserta memakai HP atau tablet Android dan ingin membagikan **seluruh layar
 
 1. Unduh dan pasang `wallcast-android.apk` dari halaman [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest) (izinkan pemasangan dari sumber tepercaya bila diminta Android). Catatan transisi: pengguna yang sudah memasang APK v0.4.0 (bertanda tangan debug) perlu meng-uninstall sekali sebelum memasang v0.4.1 yang memakai keystore rilis resmi; pembaruan versi berikutnya bisa langsung dipasang di atasnya.
 2. Pastikan HP/tablet Android berada di Wi-Fi / LAN yang sama dengan PC Command Center.
-3. Buka aplikasi **WallCast Android**, ketuk **Scan QR** untuk memindai QR Code di Layar Utama (atau ketik alamat `https://<IP>:8443`), isi nama dan **PIN 6 digit**.
-4. Ketuk **Mulai Share Layar Penuh** dan setujui izin perekaman layar Android (`MediaProjection`).
+3. Buka aplikasi **WallCast Android**, ketuk **Scan QR** untuk memindai QR Code di Layar Utama agar alamat server dan pin sertifikat TLS (`#fp=<sha256>`) otomatis terverifikasi (atau ketik alamat `https://<IP>:8443`), isi nama dan **PIN 6 digit**.
+4. Ketuk **Mulai Share Layar Penuh** dan setujui izin perekaman layar Android (`MediaProjection`). Jika mengetik alamat secara manual lalu sertifikat server di jaringan berubah, aplikasi akan menampilkan dialog perbandingan sidik jari sertifikat sebelum melanjutkan (tersedia juga tombol **Lupakan Sertifikat Tersimpan** untuk mereset pin lokal).
 5. Setelah status menjadi `STANDBY` atau `LIVE`, Anda bebas berpindah ke **Termux**, browser, atau aplikasi lain—tampilan layar HP akan terus mengalir ke layar utama Command Center (dan thumbnail-nya muncul di Panel Operator `/control`).
 
 ## Kirim File ke PC Command Center (Pengganti WhatsApp)
@@ -151,6 +151,7 @@ Untuk peserta rapat yang duduk jauh dari layar proyektor atau peserta di luar ru
 
 ## Fitur Keamanan Bawaan
 
+- **Pinning Sertifikat TLS (QR + TOFU) & Sidik Jari Visual**: QR Code di Layar Utama menyertakan sidik jari SHA-256 sertifikat server (`#fp=...`), sehingga aplikasi **WallCast Android** otomatis memverifikasi keaslian server sejak koneksi pertama. Jika alamat diketik manual, aplikasi memakai TOFU (*Trust On First Use*) dan akan menolak koneksi serta meminta konfirmasi dialog bila sertifikat berubah. Sidik jari pendek TLS (SHA-256) juga tampil di Layar Utama (`/receiver`), Panel Operator (`/control`), dan terminal server agar pengguna laptop yang menyalin tautan dapat mencocokkannya di detail sertifikat browser.
 - **Layar Penerima dan Panel Operator Khusus PC Utama**: Secara default, mode Layar Penerima (`/receiver`), Panel Operator (`/control`), dan daftar file masuk hanya dapat dibuka dari PC Command Center (`127.0.0.1`), sehingga perangkat lain di LAN tidak bisa mengintip PIN, melihat layar, atau mengunduh file milik peserta lain. Bila mode **Penonton LAN** diaktifkan oleh operator, perangkat di jaringan hanya dapat mengakses siaran layar secara read-only dengan PIN 6 digit (maksimal 8 perangkat) tanpa pernah menerima PIN, thumbnail antrean, daftar file, atau tombol kendali operator.
 - **Privasi Layar Besar**: Thumbnail presenter yang sedang mengantre serta daftar file masuk peserta hanya dikirim ke Panel Operator (`/control`), tidak pernah ditampilkan di Layar Utama (`/receiver`).
 - **Kunci Sesi (Session Lock)**: Operator dapat menekan **Kunci Sesi** untuk menghentikan sementara presenter baru maupun kiriman file saat presentasi penting sedang berlangsung.

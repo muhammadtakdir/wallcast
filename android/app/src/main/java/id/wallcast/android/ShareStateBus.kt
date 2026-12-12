@@ -11,6 +11,13 @@ enum class ShareStatus {
     LIVE,
 }
 
+data class CertMismatchPrompt(
+    val hostPort: String,
+    val expectedSha256: String,
+    val actualSha256: String,
+    val fromQrOrLink: Boolean,
+)
+
 data class ShareUiSnapshot(
     val status: ShareStatus = ShareStatus.IDLE,
     val viewerCount: Int = 0,
@@ -18,6 +25,7 @@ data class ShareUiSnapshot(
     val tlsFingerprint: String = "",
     val bannerMessage: String? = null,
     val bannerIsError: Boolean = false,
+    val certMismatch: CertMismatchPrompt? = null,
 )
 
 object ShareStateBus {
@@ -35,6 +43,13 @@ object ShareStateBus {
             for (listener in listeners) {
                 listener(next)
             }
+        }
+    }
+
+    fun clearCertMismatch() {
+        val cur = current
+        if (cur.certMismatch != null) {
+            current = cur.copy(certMismatch = null)
         }
     }
 
