@@ -9,6 +9,15 @@ Aplikasi share screen LAN ringan, gratis, tanpa batas waktu, dan dapat berjalan 
   - **Windows 10/11 64-bit** (download langsung): [`wallcast.exe` (~5,9 MB)](https://github.com/muhammadtakdir/wallcast/raw/main/dist/wallcast.exe)
   - **Linux 64-bit** (`wallcast-linux-x64`) dan **macOS** (`wallcast-macos-arm64` untuk Apple Silicon / `wallcast-macos-x64` untuk Intel): unduh dari [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest) atau build langsung dari source (lihat panduan di bawah).
 
+## Verifikasi Keaslian Unduhan
+
+- **Checksum SHA-256**: Unduh `SHA256SUMS.txt` dari halaman rilis, lalu cocokkan hasil hash file yang diunduh:
+  - Windows (PowerShell): `Get-FileHash .\wallcast.exe -Algorithm SHA256`
+  - Linux: `sha256sum -c SHA256SUMS.txt --ignore-missing`
+  - macOS: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
+- **Build Attestation (opsional, membutuhkan GitHub CLI)**: Verifikasi bahwa file benar-benar dibangun dari repositori ini dengan `gh attestation verify wallcast.exe --repo muhammadtakdir/wallcast` (ganti nama file sesuai unduhan Anda).
+- **Penandatangan APK Android**: Sidik jari sertifikat penandatangan resmi (SHA-256) dicantumkan di bagian ini mulai rilis v0.4.1; verifikasi dengan `apksigner verify --print-certs wallcast-android.apk`.
+
 ## Keunggulan Utama
 
 - **1 File Portable (`wallcast.exe`)**: Cukup salin dan jalankan di PC penerima (Command Center). Tidak perlu instalasi di laptop atau HP peserta (Windows, macOS, Linux, Android, iOS/iPadOS).
@@ -50,7 +59,7 @@ Catatan teknis browser mobile: Browser ponsel/tablet (Chrome Android, Safari iOS
 
 Jika peserta memakai HP atau tablet Android dan ingin membagikan **seluruh layar beserta aplikasi lain yang sedang aktif** (Termux, browser, dokumen, dll.) langsung ke WallCast tanpa kabel/laptop:
 
-1. Unduh dan pasang `wallcast-android.apk` dari halaman [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest) (izinkan pemasangan dari sumber tepercaya bila diminta Android).
+1. Unduh dan pasang `wallcast-android.apk` dari halaman [GitHub Releases](https://github.com/muhammadtakdir/wallcast/releases/latest) (izinkan pemasangan dari sumber tepercaya bila diminta Android). Catatan transisi: pengguna yang sudah memasang APK v0.4.0 (bertanda tangan debug) perlu meng-uninstall sekali sebelum memasang v0.4.1 yang memakai keystore rilis resmi; pembaruan versi berikutnya bisa langsung dipasang di atasnya.
 2. Pastikan HP/tablet Android berada di Wi-Fi / LAN yang sama dengan PC Command Center.
 3. Buka aplikasi **WallCast Android**, ketuk **Scan QR** untuk memindai QR Code di Layar Utama (atau ketik alamat `https://<IP>:8443`), isi nama dan **PIN 6 digit**.
 4. Ketuk **Mulai Share Layar Penuh** dan setujui izin perekaman layar Android (`MediaProjection`).

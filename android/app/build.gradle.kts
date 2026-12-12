@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val requireReleaseSigning = System.getenv("WALLCAST_REQUIRE_RELEASE_SIGNING") == "true"
+
 android {
     namespace = "id.wallcast.android"
     compileSdk = 35
@@ -11,8 +13,8 @@ android {
         applicationId = "id.wallcast.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.4.0"
+        versionCode = 2
+        versionName = "0.4.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -34,8 +36,13 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("release")
-                ?: signingConfigs.getByName("debug")
+            val releaseSigning = signingConfigs.findByName("release")
+            if (requireReleaseSigning && releaseSigning == null) {
+                throw GradleException(
+                    "WALLCAST_REQUIRE_RELEASE_SIGNING=true tetapi keystore rilis (WALLCAST_KEYSTORE_PATH) tidak ditemukan."
+                )
+            }
+            signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
         }
     }
 
