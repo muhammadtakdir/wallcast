@@ -16,7 +16,9 @@ Aplikasi share screen LAN ringan, gratis, tanpa batas waktu, dan dapat berjalan 
   - Linux: `sha256sum -c SHA256SUMS.txt --ignore-missing`
   - macOS: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
 - **Build Attestation (opsional, membutuhkan GitHub CLI)**: Verifikasi bahwa file benar-benar dibangun dari repositori ini dengan `gh attestation verify wallcast.exe --repo muhammadtakdir/wallcast` (ganti nama file sesuai unduhan Anda).
-- **Penandatangan APK Android**: Sidik jari sertifikat penandatangan resmi (SHA-256) dicantumkan di bagian ini mulai rilis v0.4.1; verifikasi dengan `apksigner verify --print-certs wallcast-android.apk`.
+- **Penandatangan APK Android**: Verifikasi tanda tangan `wallcast-android.apk` dengan `apksigner verify --print-certs wallcast-android.apk` dan pastikan sidik jari SHA-256 sertifikat cocok dengan penandatangan resmi WallCast:
+  - Format `apksigner`: `ecb9068d05694e8d22737b15fc6af3c1669a64bbfb5858a9c40ba7dea0e92f28`
+  - Format `keytool`: `EC:B9:06:8D:05:69:4E:8D:22:73:7B:15:FC:6A:F3:C1:66:9A:64:BB:FB:58:58:A9:C4:0B:A7:DE:A0:E9:2F:28`
 
 ## Keunggulan Utama
 

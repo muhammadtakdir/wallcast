@@ -192,6 +192,7 @@ jobs:
           - SHA256SUMS.txt (Daftar checksum SHA-256 seluruh artefak)
 
           Verifikasi: cocokkan checksum dengan SHA256SUMS.txt, atau `gh attestation verify <file> --repo muhammadtakdir/wallcast`.
+          Sidik jari penandatangan resmi wallcast-android.apk (SHA-256): ecb9068d05694e8d22737b15fc6af3c1669a64bbfb5858a9c40ba7dea0e92f28
 
           Mulai v0.4.1, wallcast-android.apk ditandatangani keystore rilis resmi WallCast. Pengguna yang memasang APK v0.4.0 perlu meng-uninstall sekali sebelum memasang v0.4.1; update berikutnya bisa langsung dipasang di atasnya.
           EOF
